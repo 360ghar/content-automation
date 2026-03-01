@@ -1,0 +1,30 @@
+{
+  "context": {
+    "audio_assets": {
+      "dialogue": [],
+      "music": [],
+      "sfx": []
+    },
+    "initial_idea": "",
+    "video_clips": []
+  },
+  "project_id": "bf2c38b9-3f71-4853-8538-1ac9cd6e3fdc",
+  "reason": "pipeline_start",
+  "saved_at": "2026-02-28T13:45:54.589944+00:00",
+  "status": {
+    "checkpoint_data": {},
+    "completed_at": null,
+    "current_phase": 0,
+    "error": null,
+    "last_cost_estimate": 0.0,
+    "last_time_estimate_seconds": 0,
+    "overall_progress": 0.0,
+    "phase_progress": 0.0,
+    "phase_timestamps": {},
+    "retry_count": 0,
+    "retry_history": [],
+    "started_at": "2026-02-28T13:45:54.476340+00:00",
+    "status": "running"
+  },
+  "version": 1
+}

@@ -1,0 +1,35 @@
+{
+  "context": {
+    "audio_assets": {
+      "dialogue": [],
+      "music": [],
+      "sfx": []
+    },
+    "initial_idea": "",
+    "video_clips": []
+  },
+  "project_id": "87e55cb9-5bad-4776-97b6-9eb0eaa1b0d7",
+  "reason": "pipeline_exception",
+  "saved_at": "2026-02-27T02:53:28.554863+00:00",
+  "status": {
+    "checkpoint_data": {},
+    "completed_at": null,
+    "current_phase": 0,
+    "error": "The api_key client option must be set either by passing api_key to the client or by setting the OPENAI_API_KEY environment variable",
+    "last_cost_estimate": 0.0,
+    "last_time_estimate_seconds": 1080,
+    "overall_progress": 0.0,
+    "phase_progress": 0.0,
+    "phase_timestamps": {
+      "ideation": {
+        "failed_at": "2026-02-27T02:53:28.554841+00:00",
+        "started_at": "2026-02-27T02:53:28.505228+00:00"
+      }
+    },
+    "retry_count": 0,
+    "retry_history": [],
+    "started_at": "2026-02-27T02:53:28.504758+00:00",
+    "status": "failed"
+  },
+  "version": 1
+}

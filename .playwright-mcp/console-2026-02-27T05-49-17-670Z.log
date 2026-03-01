@@ -1,0 +1,50 @@
+[    2705ms] [WARNING] ⚠️ React Router Future Flag Warning: React Router will begin wrapping state updates in `React.startTransition` in v7. You can use the `v7_startTransition` future flag to opt-in early. For more information, see https://reactrouter.com/v6/upgrading/future#v7_starttransition. @ http://localhost:5173/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:4435
+[    2705ms] [WARNING] ⚠️ React Router Future Flag Warning: Relative route resolution within Splat routes is changing in v7. You can use the `v7_relativeSplatPath` future flag to opt-in early. For more information, see https://reactrouter.com/v6/upgrading/future#v7_relativesplatpath. @ http://localhost:5173/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:4435
+[    2764ms] ReferenceError: Cannot access 'isLoggedIn' before initialization
+    at LandingPage (http://localhost:5173/src/pages/LandingPage.tsx:87:22)
+    at renderWithHooks (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:11548:26)
+    at updateFunctionComponent (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14582:28)
+    at mountLazyComponent (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14833:23)
+    at beginWork (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:15918:22)
+    at HTMLUnknownElement.callCallback2 (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:3674:22)
+    at Object.invokeGuardedCallbackDev (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:3699:24)
+    at invokeGuardedCallback (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:3733:39)
+    at beginWork$1 (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19765:15)
+    at performUnitOfWork (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19198:20)
+[    2765ms] ReferenceError: Cannot access 'isLoggedIn' before initialization
+    at LandingPage (http://localhost:5173/src/pages/LandingPage.tsx:87:22)
+    at renderWithHooks (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:11548:26)
+    at updateFunctionComponent (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14582:28)
+    at mountLazyComponent (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14833:23)
+    at beginWork (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:15918:22)
+    at HTMLUnknownElement.callCallback2 (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:3674:22)
+    at Object.invokeGuardedCallbackDev (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:3699:24)
+    at invokeGuardedCallback (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:3733:39)
+    at beginWork$1 (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19765:15)
+    at performUnitOfWork (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19198:20)
+[    2766ms] [ERROR] The above error occurred in the <LandingPage> component:
+
+    at LandingPage (http://localhost:5173/src/pages/LandingPage.tsx:84:20)
+    at RenderedRoute (http://localhost:5173/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:4131:5)
+    at Routes (http://localhost:5173/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:4601:5)
+    at Suspense
+    at Router (http://localhost:5173/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:4544:15)
+    at BrowserRouter (http://localhost:5173/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:5290:5)
+    at App
+    at QueryClientProvider (http://localhost:5173/node_modules/.vite/deps/@tanstack_react-query.js?v=0dc1f644:3168:3)
+    at ThemeProvider (http://localhost:5173/src/components/theme/ThemeProvider.tsx:22:3)
+    at ErrorBoundary (http://localhost:5173/src/components/ErrorBoundary.tsx:22:5)
+
+React will try to recreate this component tree from scratch using the error boundary you provided, ErrorBoundary. @ http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14031
+[    2766ms] [ERROR] ErrorBoundary caught an error: ReferenceError: Cannot access 'isLoggedIn' before initialization
+    at LandingPage (http://localhost:5173/src/pages/LandingPage.tsx:87:22)
+    at renderWithHooks (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:11548:26)
+    at updateFunctionComponent (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14582:28)
+    at mountLazyComponent (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14833:23)
+    at beginWork (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:15918:22)
+    at beginWork$1 (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19753:22)
+    at performUnitOfWork (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19198:20)
+    at workLoopSync (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19137:13)
+    at renderRootSync (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19116:15)
+    at recoverFromConcurrentError (http://localhost:5173/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:18736:28) {componentStack: 
+    at LandingPage (http://localhost:5173/src/pag…lhost:5173/src/components/ErrorBoundary.tsx:22:5)} @ http://localhost:5173/src/components/ErrorBoundary.tsx:33

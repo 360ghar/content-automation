@@ -1,0 +1,31 @@
+{
+  "name": "madnis-media",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "npm@10.0.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "turbo run dev",
+    "dev:backend": "turbo run dev --filter=@madnis-media/backend",
+    "dev:frontend": "turbo run dev --filter=madnis-frontend",
+    "build": "npm run build -w madnis-frontend",
+    "lint": "npm run lint -w madnis-frontend",
+    "test": "npm run test -w madnis-frontend",
+    "setup:backend": "cd apps/backend && python -m venv venv && source venv/bin/activate && pip install -r requirements.txt",
+    "supabase:start": "supabase start",
+    "supabase:stop": "supabase stop",
+    "supabase:migrate": "supabase migration up",
+    "db:migrate": "../scripts/supabase-migrate.sh up",
+    "db:migrate:python": "python3 ../scripts/migrate.py up",
+    "db:status": "../scripts/supabase-migrate.sh status",
+    "db:verify": "../scripts/verify-migrations.sh",
+    "db:create": "../scripts/supabase-migrate.sh create",
+    "db:reset": "../scripts/supabase-migrate.sh reset"
+  },
+  "devDependencies": {
+    "turbo": "^2.0.0"
+  }
+}

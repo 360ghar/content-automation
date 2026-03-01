@@ -1,0 +1,222 @@
+[    2300ms] [WARNING] ⚠️ React Router Future Flag Warning: React Router will begin wrapping state updates in `React.startTransition` in v7. You can use the `v7_startTransition` future flag to opt-in early. For more information, see https://reactrouter.com/v6/upgrading/future#v7_starttransition. @ http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=62ed6bbf:4435
+[    2300ms] [WARNING] ⚠️ React Router Future Flag Warning: Relative route resolution within Splat routes is changing in v7. You can use the `v7_relativeSplatPath` future flag to opt-in early. For more information, see https://reactrouter.com/v6/upgrading/future#v7_relativesplatpath. @ http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=62ed6bbf:4435
+[    3376ms] [ERROR] Warning: Invalid hook call. Hooks can only be called inside of the body of a function component. This could happen for one of the following reasons:
+1. You might have mismatching versions of React and the renderer (such as React DOM)
+2. You might be breaking the Rules of Hooks
+3. You might have more than one copy of React in the same app
+See https://reactjs.org/link/invalid-hook-call for tips about how to debug and fix this problem. @ http://localhost:3002/node_modules/.vite/deps/chunk-LAIKVN4V.js?v=0dc1f644:135
+[    3377ms] [ERROR] Warning: Invalid hook call. Hooks can only be called inside of the body of a function component. This could happen for one of the following reasons:
+1. You might have mismatching versions of React and the renderer (such as React DOM)
+2. You might be breaking the Rules of Hooks
+3. You might have more than one copy of React in the same app
+See https://reactjs.org/link/invalid-hook-call for tips about how to debug and fix this problem. @ http://localhost:3002/node_modules/.vite/deps/chunk-LAIKVN4V.js?v=0dc1f644:135
+[    3383ms] TypeError: Cannot read properties of null (reading 'useRef')
+    at useRef (http://localhost:3002/node_modules/.vite/deps/chunk-LAIKVN4V.js?v=0dc1f644:1074:29)
+    at useConstant (http://localhost:3002/node_modules/.vite/deps/framer-motion.js?v=f9db7a3f:32:40)
+    at useScroll (http://localhost:3002/node_modules/.vite/deps/framer-motion.js?v=f9db7a3f:8650:18)
+    at LandingPage (http://localhost:3002/src/pages/LandingPage.tsx:64:31)
+    at renderWithHooks (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=62ed6bbf:11548:26)
+    at updateFunctionComponent (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=62ed6bbf:14582:28)
+    at mountLazyComponent (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=62ed6bbf:14833:23)
+    at beginWork (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=62ed6bbf:15918:22)
+    at HTMLUnknownElement.callCallback2 (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=62ed6bbf:3674:22)
+    at Object.invokeGuardedCallbackDev (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=62ed6bbf:3699:24)
+[    3384ms] [ERROR] Warning: Invalid hook call. Hooks can only be called inside of the body of a function component. This could happen for one of the following reasons:
+1. You might have mismatching versions of React and the renderer (such as React DOM)
+2. You might be breaking the Rules of Hooks
+3. You might have more than one copy of React in the same app
+See https://reactjs.org/link/invalid-hook-call for tips about how to debug and fix this problem. @ http://localhost:3002/node_modules/.vite/deps/chunk-LAIKVN4V.js?v=0dc1f644:135
+[    3385ms] [ERROR] Warning: Invalid hook call. Hooks can only be called inside of the body of a function component. This could happen for one of the following reasons:
+1. You might have mismatching versions of React and the renderer (such as React DOM)
+2. You might be breaking the Rules of Hooks
+3. You might have more than one copy of React in the same app
+See https://reactjs.org/link/invalid-hook-call for tips about how to debug and fix this problem. @ http://localhost:3002/node_modules/.vite/deps/chunk-LAIKVN4V.js?v=0dc1f644:135
+[    3385ms] TypeError: Cannot read properties of null (reading 'useRef')
+    at useRef (http://localhost:3002/node_modules/.vite/deps/chunk-LAIKVN4V.js?v=0dc1f644:1074:29)
+    at useConstant (http://localhost:3002/node_modules/.vite/deps/framer-motion.js?v=f9db7a3f:32:40)
+    at useScroll (http://localhost:3002/node_modules/.vite/deps/framer-motion.js?v=f9db7a3f:8650:18)
+    at LandingPage (http://localhost:3002/src/pages/LandingPage.tsx:64:31)
+    at renderWithHooks (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=62ed6bbf:11548:26)
+    at updateFunctionComponent (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=62ed6bbf:14582:28)
+    at mountLazyComponent (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=62ed6bbf:14833:23)
+    at beginWork (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=62ed6bbf:15918:22)
+    at HTMLUnknownElement.callCallback2 (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=62ed6bbf:3674:22)
+    at Object.invokeGuardedCallbackDev (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=62ed6bbf:3699:24)
+[    3386ms] [ERROR] The above error occurred in the <LandingPage> component:
+
+    at LandingPage (http://localhost:3002/src/pages/LandingPage.tsx:62:20)
+    at RenderedRoute (http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=62ed6bbf:4131:5)
+    at Routes (http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=62ed6bbf:4601:5)
+    at Suspense
+    at Router (http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=62ed6bbf:4544:15)
+    at BrowserRouter (http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=62ed6bbf:5290:5)
+    at App
+    at QueryClientProvider (http://localhost:3002/node_modules/.vite/deps/@tanstack_react-query.js?v=62ed6bbf:3168:3)
+    at ThemeProvider (http://localhost:3002/src/components/theme/ThemeProvider.tsx:22:3)
+    at ErrorBoundary (http://localhost:3002/src/components/ErrorBoundary.tsx:22:5)
+
+React will try to recreate this component tree from scratch using the error boundary you provided, ErrorBoundary. @ http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=62ed6bbf:14031
+[    3386ms] [ERROR] ErrorBoundary caught an error: TypeError: Cannot read properties of null (reading 'useRef')
+    at useRef (http://localhost:3002/node_modules/.vite/deps/chunk-LAIKVN4V.js?v=0dc1f644:1074:29)
+    at useConstant (http://localhost:3002/node_modules/.vite/deps/framer-motion.js?v=f9db7a3f:32:40)
+    at useScroll (http://localhost:3002/node_modules/.vite/deps/framer-motion.js?v=f9db7a3f:8650:18)
+    at LandingPage (http://localhost:3002/src/pages/LandingPage.tsx:64:31)
+    at renderWithHooks (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=62ed6bbf:11548:26)
+    at updateFunctionComponent (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=62ed6bbf:14582:28)
+    at mountLazyComponent (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=62ed6bbf:14833:23)
+    at beginWork (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=62ed6bbf:15918:22)
+    at beginWork$1 (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=62ed6bbf:19753:22)
+    at performUnitOfWork (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=62ed6bbf:19198:20) {componentStack: 
+    at LandingPage (http://localhost:3002/src/pag…lhost:3002/src/components/ErrorBoundary.tsx:22:5)} @ http://localhost:3002/src/components/ErrorBoundary.tsx:33
+[    3732ms] [WARNING] ⚠️ React Router Future Flag Warning: React Router will begin wrapping state updates in `React.startTransition` in v7. You can use the `v7_startTransition` future flag to opt-in early. For more information, see https://reactrouter.com/v6/upgrading/future#v7_starttransition. @ http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:4435
+[    3732ms] [WARNING] ⚠️ React Router Future Flag Warning: Relative route resolution within Splat routes is changing in v7. You can use the `v7_relativeSplatPath` future flag to opt-in early. For more information, see https://reactrouter.com/v6/upgrading/future#v7_relativesplatpath. @ http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:4435
+[    6305ms] [WARNING] ⚠️ React Router Future Flag Warning: React Router will begin wrapping state updates in `React.startTransition` in v7. You can use the `v7_startTransition` future flag to opt-in early. For more information, see https://reactrouter.com/v6/upgrading/future#v7_starttransition. @ http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:4435
+[    6305ms] [WARNING] ⚠️ React Router Future Flag Warning: Relative route resolution within Splat routes is changing in v7. You can use the `v7_relativeSplatPath` future flag to opt-in early. For more information, see https://reactrouter.com/v6/upgrading/future#v7_relativesplatpath. @ http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:4435
+[   24338ms] [WARNING] ⚠️ React Router Future Flag Warning: React Router will begin wrapping state updates in `React.startTransition` in v7. You can use the `v7_startTransition` future flag to opt-in early. For more information, see https://reactrouter.com/v6/upgrading/future#v7_starttransition. @ http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:4435
+[   24338ms] [WARNING] ⚠️ React Router Future Flag Warning: Relative route resolution within Splat routes is changing in v7. You can use the `v7_relativeSplatPath` future flag to opt-in early. For more information, see https://reactrouter.com/v6/upgrading/future#v7_relativesplatpath. @ http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:4435
+[   44016ms] ReferenceError: heroRef is not defined
+    at LandingPage (http://localhost:3002/src/pages/LandingPage.tsx?t=1772162864285:200:46)
+    at renderWithHooks (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:11548:26)
+    at mountIndeterminateComponent (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14926:21)
+    at beginWork (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:15914:22)
+    at HTMLUnknownElement.callCallback2 (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:3674:22)
+    at Object.invokeGuardedCallbackDev (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:3699:24)
+    at invokeGuardedCallback (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:3733:39)
+    at beginWork$1 (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19765:15)
+    at performUnitOfWork (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19198:20)
+    at workLoopSync (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19137:13)
+[   44019ms] ReferenceError: heroRef is not defined
+    at LandingPage (http://localhost:3002/src/pages/LandingPage.tsx?t=1772162864285:200:46)
+    at renderWithHooks (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:11548:26)
+    at mountIndeterminateComponent (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14926:21)
+    at beginWork (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:15914:22)
+    at HTMLUnknownElement.callCallback2 (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:3674:22)
+    at Object.invokeGuardedCallbackDev (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:3699:24)
+    at invokeGuardedCallback (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:3733:39)
+    at beginWork$1 (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19765:15)
+    at performUnitOfWork (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19198:20)
+    at workLoopSync (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19137:13)
+[   44021ms] [ERROR] The above error occurred in the <LandingPage> component:
+
+    at LandingPage (http://localhost:3002/src/pages/LandingPage.tsx?t=1772162864285:62:20)
+    at RenderedRoute (http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:4131:5)
+    at Routes (http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:4601:5)
+    at Suspense
+    at Router (http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:4544:15)
+    at BrowserRouter (http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:5290:5)
+    at App
+    at QueryClientProvider (http://localhost:3002/node_modules/.vite/deps/@tanstack_react-query.js?v=0dc1f644:3168:3)
+    at ThemeProvider (http://localhost:3002/src/components/theme/ThemeProvider.tsx:22:3)
+    at ErrorBoundary (http://localhost:3002/src/components/ErrorBoundary.tsx:22:5)
+
+React will try to recreate this component tree from scratch using the error boundary you provided, ErrorBoundary. @ http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14031
+[   44021ms] [ERROR] ErrorBoundary caught an error: ReferenceError: heroRef is not defined
+    at LandingPage (http://localhost:3002/src/pages/LandingPage.tsx?t=1772162864285:200:46)
+    at renderWithHooks (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:11548:26)
+    at mountIndeterminateComponent (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14926:21)
+    at beginWork (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:15914:22)
+    at beginWork$1 (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19753:22)
+    at performUnitOfWork (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19198:20)
+    at workLoopSync (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19137:13)
+    at renderRootSync (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19116:15)
+    at recoverFromConcurrentError (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:18736:28)
+    at performSyncWorkOnRoot (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:18879:28) {componentStack: 
+    at LandingPage (http://localhost:3002/src/pag…lhost:3002/src/components/ErrorBoundary.tsx:22:5)} @ http://localhost:3002/src/components/ErrorBoundary.tsx:33
+[   50367ms] ReferenceError: heroRef is not defined
+    at LandingPage (http://localhost:3002/src/pages/LandingPage.tsx?t=1772162870780:200:46)
+    at renderWithHooks (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:11548:26)
+    at updateFunctionComponent (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14582:28)
+    at mountLazyComponent (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14833:23)
+    at beginWork (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:15918:22)
+    at HTMLUnknownElement.callCallback2 (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:3674:22)
+    at Object.invokeGuardedCallbackDev (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:3699:24)
+    at invokeGuardedCallback (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:3733:39)
+    at beginWork$1 (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19765:15)
+    at performUnitOfWork (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19198:20)
+[   50368ms] ReferenceError: heroRef is not defined
+    at LandingPage (http://localhost:3002/src/pages/LandingPage.tsx?t=1772162870780:200:46)
+    at renderWithHooks (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:11548:26)
+    at updateFunctionComponent (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14582:28)
+    at mountLazyComponent (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14833:23)
+    at beginWork (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:15918:22)
+    at HTMLUnknownElement.callCallback2 (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:3674:22)
+    at Object.invokeGuardedCallbackDev (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:3699:24)
+    at invokeGuardedCallback (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:3733:39)
+    at beginWork$1 (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19765:15)
+    at performUnitOfWork (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19198:20)
+[   50369ms] [ERROR] The above error occurred in the <LandingPage> component:
+
+    at LandingPage (http://localhost:3002/src/pages/LandingPage.tsx?t=1772162870780:62:20)
+    at RenderedRoute (http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:4131:5)
+    at Routes (http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:4601:5)
+    at Suspense
+    at Router (http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:4544:15)
+    at BrowserRouter (http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:5290:5)
+    at App
+    at QueryClientProvider (http://localhost:3002/node_modules/.vite/deps/@tanstack_react-query.js?v=0dc1f644:3168:3)
+    at ThemeProvider (http://localhost:3002/src/components/theme/ThemeProvider.tsx:22:3)
+    at ErrorBoundary (http://localhost:3002/src/components/ErrorBoundary.tsx:22:5)
+
+React will try to recreate this component tree from scratch using the error boundary you provided, ErrorBoundary. @ http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14031
+[   50369ms] [ERROR] ErrorBoundary caught an error: ReferenceError: heroRef is not defined
+    at LandingPage (http://localhost:3002/src/pages/LandingPage.tsx?t=1772162870780:200:46)
+    at renderWithHooks (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:11548:26)
+    at updateFunctionComponent (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14582:28)
+    at mountLazyComponent (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14833:23)
+    at beginWork (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:15918:22)
+    at beginWork$1 (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19753:22)
+    at performUnitOfWork (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19198:20)
+    at workLoopSync (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19137:13)
+    at renderRootSync (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19116:15)
+    at recoverFromConcurrentError (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:18736:28) {componentStack: 
+    at LandingPage (http://localhost:3002/src/pag…lhost:3002/src/components/ErrorBoundary.tsx:22:5)} @ http://localhost:3002/src/components/ErrorBoundary.tsx:33
+[   53486ms] [WARNING] ⚠️ React Router Future Flag Warning: React Router will begin wrapping state updates in `React.startTransition` in v7. You can use the `v7_startTransition` future flag to opt-in early. For more information, see https://reactrouter.com/v6/upgrading/future#v7_starttransition. @ http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:4435
+[   53486ms] [WARNING] ⚠️ React Router Future Flag Warning: Relative route resolution within Splat routes is changing in v7. You can use the `v7_relativeSplatPath` future flag to opt-in early. For more information, see https://reactrouter.com/v6/upgrading/future#v7_relativesplatpath. @ http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:4435
+[   53679ms] ReferenceError: heroRef is not defined
+    at LandingPage (http://localhost:3002/src/pages/LandingPage.tsx?t=1772162870780:200:46)
+    at renderWithHooks (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:11548:26)
+    at updateFunctionComponent (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14582:28)
+    at mountLazyComponent (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14833:23)
+    at beginWork (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:15918:22)
+    at HTMLUnknownElement.callCallback2 (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:3674:22)
+    at Object.invokeGuardedCallbackDev (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:3699:24)
+    at invokeGuardedCallback (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:3733:39)
+    at beginWork$1 (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19765:15)
+    at performUnitOfWork (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19198:20)
+[   53680ms] ReferenceError: heroRef is not defined
+    at LandingPage (http://localhost:3002/src/pages/LandingPage.tsx?t=1772162870780:200:46)
+    at renderWithHooks (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:11548:26)
+    at updateFunctionComponent (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14582:28)
+    at mountLazyComponent (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14833:23)
+    at beginWork (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:15918:22)
+    at HTMLUnknownElement.callCallback2 (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:3674:22)
+    at Object.invokeGuardedCallbackDev (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:3699:24)
+    at invokeGuardedCallback (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:3733:39)
+    at beginWork$1 (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19765:15)
+    at performUnitOfWork (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19198:20)
+[   53534ms] [ERROR] The above error occurred in the <LandingPage> component:
+
+    at LandingPage (http://localhost:3002/src/pages/LandingPage.tsx?t=1772162870780:62:20)
+    at RenderedRoute (http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:4131:5)
+    at Routes (http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:4601:5)
+    at Suspense
+    at Router (http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:4544:15)
+    at BrowserRouter (http://localhost:3002/node_modules/.vite/deps/react-router-dom.js?v=0dc1f644:5290:5)
+    at App
+    at QueryClientProvider (http://localhost:3002/node_modules/.vite/deps/@tanstack_react-query.js?v=0dc1f644:3168:3)
+    at ThemeProvider (http://localhost:3002/src/components/theme/ThemeProvider.tsx:22:3)
+    at ErrorBoundary (http://localhost:3002/src/components/ErrorBoundary.tsx:22:5)
+
+React will try to recreate this component tree from scratch using the error boundary you provided, ErrorBoundary. @ http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14031
+[   53534ms] [ERROR] ErrorBoundary caught an error: ReferenceError: heroRef is not defined
+    at LandingPage (http://localhost:3002/src/pages/LandingPage.tsx?t=1772162870780:200:46)
+    at renderWithHooks (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:11548:26)
+    at updateFunctionComponent (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14582:28)
+    at mountLazyComponent (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:14833:23)
+    at beginWork (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:15918:22)
+    at beginWork$1 (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19753:22)
+    at performUnitOfWork (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19198:20)
+    at workLoopSync (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19137:13)
+    at renderRootSync (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:19116:15)
+    at recoverFromConcurrentError (http://localhost:3002/node_modules/.vite/deps/chunk-QYIAN2Q4.js?v=0dc1f644:18736:28) {componentStack: 
+    at LandingPage (http://localhost:3002/src/pag…lhost:3002/src/components/ErrorBoundary.tsx:22:5)} @ http://localhost:3002/src/components/ErrorBoundary.tsx:33

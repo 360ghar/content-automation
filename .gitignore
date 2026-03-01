@@ -1,0 +1,2 @@
+# Migration credentials
+.env.migrations.local

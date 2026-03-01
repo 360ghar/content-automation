@@ -1,0 +1,10 @@
+dev/node_modules/
+codex-subagent.map
+.tmp/
+.DS_Store
+coverage/
+.npm-debug.log*
+.codex-subagent/
+.codex-home/
+.claude/
+.pytest_cache/

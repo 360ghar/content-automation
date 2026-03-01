@@ -1,0 +1,42 @@
+{
+  "context": {
+    "audio_assets": {
+      "dialogue": [],
+      "music": [],
+      "sfx": []
+    },
+    "initial_idea": "",
+    "retry_guidance": {
+      "ideation": {
+        "attempt": 1,
+        "phase": "ideation",
+        "prompt_adjustment": "Increase determinism and simplify prompt constraints while preserving core intent.",
+        "reason": "No initial idea provided"
+      }
+    },
+    "video_clips": []
+  },
+  "project_id": "a92fe9c2-fc8c-41f2-8241-f4f83a353f22",
+  "reason": "pipeline_cancelled",
+  "saved_at": "2026-02-28T01:13:13.378624+00:00",
+  "status": {
+    "checkpoint_data": {},
+    "completed_at": "2026-02-28T01:13:13.074874+00:00",
+    "current_phase": 0,
+    "error": null,
+    "last_cost_estimate": 0.0,
+    "last_time_estimate_seconds": 3480,
+    "overall_progress": 0.0,
+    "phase_progress": 0.0,
+    "phase_timestamps": {
+      "ideation": {
+        "started_at": "2026-02-28T01:13:12.132613+00:00"
+      }
+    },
+    "retry_count": 0,
+    "retry_history": [],
+    "started_at": "2026-02-28T01:13:11.923038+00:00",
+    "status": "cancelled"
+  },
+  "version": 1
+}

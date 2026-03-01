@@ -1,0 +1,262 @@
+import type {
+  ProjectStatus,
+  PipelineStatus,
+  PipelinePhase,
+  AssetType,
+  ChatRole,
+} from '@madnis-media/shared'
+
+export interface User {
+  id: string
+  email: string
+  full_name: string | null
+  avatar_url: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface Session {
+  access_token: string
+  refresh_token: string
+  expires_at: number
+  user: User
+}
+
+export interface SignupResponse {
+  message: string
+  requires_email_confirmation: boolean
+  email?: string
+  access_token?: string
+  refresh_token?: string
+  token_type?: string
+  expires_in?: number
+  session?: Session
+  user?: User
+}
+
+export interface Project {
+  id: string
+  name: string
+  description: string | null
+  status: ProjectStatus
+  created_at: string
+  updated_at: string
+  thumbnail_url?: string
+  shots_count?: number
+  assets_count?: number
+}
+
+export interface CreateProjectInput {
+  name: string
+  description?: string
+  domain_id?: string
+}
+
+export interface UpdateProjectInput {
+  name?: string
+  description?: string
+  status?: ProjectStatus
+}
+
+export interface Pipeline {
+  id: string
+  project_id: string
+  status: PipelineStatus
+  current_phase: PipelinePhase
+  created_at: string
+  updated_at: string
+}
+
+export interface Message {
+  id: string
+  role: 'user' | 'assistant' | 'system'
+  content: string
+  created_at: string
+  isStreaming?: boolean
+}
+
+export interface ChatMessage {
+  id: string
+  project_id: string
+  role: ChatRole
+  content: string
+  created_at: string
+}
+
+export interface Shot {
+  id: string
+  sequence: number
+  description: string
+  duration: number
+  assets: string[]
+  status: 'pending' | 'generating' | 'complete' | 'completed' | 'failed'
+  thumbnail_url?: string
+  video_url?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface Asset {
+  id: string
+  type: AssetType
+  url: string
+  thumbnail_url?: string
+  metadata: Record<string, unknown>
+  created_at: string
+  project_id?: string
+}
+
+export interface ActivityEntry {
+  id: string
+  type: 'info' | 'success' | 'warning' | 'error'
+  message: string
+  timestamp: string
+  details?: Record<string, unknown>
+}
+
+// Shot progress tracking
+export interface ShotProgress {
+  id: string
+  status: 'pending' | 'generating' | 'qc' | 'complete' | 'failed'
+  frameUrl?: string
+  videoUrl?: string
+  qcScore?: number
+  error?: string
+}
+
+// Current operation being performed
+export interface CurrentOperation {
+  type: 'asset' | 'frame' | 'video' | 'audio' | 'qc'
+  itemId: string
+  label: string
+  progress: number
+  phase?: string
+}
+
+export interface CheckpointData {
+  phase: PipelinePhase
+  progress: number
+  shots: Shot[]
+  assets: Asset[]
+  decisions: Record<string, unknown>
+  timestamp: string
+}
+
+export interface IdeaDocument {
+  title: string
+  logline: string
+  synopsis: string
+  targetAudience: string[]
+  keyThemes: string[]
+  tone: string
+  duration: string
+  format: string
+}
+
+export interface ConfidenceScores {
+  overall: number
+  clarity: number
+  feasibility: number
+  marketFit: number
+  originality: number
+}
+
+export interface Domain {
+  id: string
+  name: string
+  description: string | null
+  niche: string | null
+  created_at: string
+}
+
+export interface Toast {
+  id: string
+  type: 'success' | 'error' | 'warning' | 'info'
+  title: string
+  message?: string
+  duration?: number
+}
+
+export type Theme = 'light' | 'dark' | 'system'
+
+// ============================================================================
+// BILLING TYPES
+// ============================================================================
+
+export type SubscriptionTier = 'free' | 'pro' | 'enterprise'
+export type SubscriptionStatus = 'active' | 'canceled' | 'past_due' | 'trialing' | 'incomplete' | 'incomplete_expired' | 'unpaid' | 'paused'
+export type PaymentMethodType = 'card' | 'paypal'
+export type InvoiceStatus = 'paid' | 'pending' | 'failed' | 'void' | 'refunded'
+
+export interface Plan {
+  id: string
+  name: string
+  tier: SubscriptionTier
+  description: string | null
+  price_monthly: number
+  price_yearly: number
+  currency: string
+  features: string[]
+  limits: Record<string, unknown>
+  is_active: boolean
+  sort_order: number
+  created_at: string
+  updated_at: string
+}
+
+export interface Subscription {
+  id: string
+  user_id: string
+  plan_id: string
+  plan?: Plan
+  status: SubscriptionStatus
+  current_period_start: string | null
+  current_period_end: string | null
+  cancel_at_period_end: boolean
+  canceled_at: string | null
+  trial_start: string | null
+  trial_end: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface PaymentMethod {
+  id: string
+  user_id: string
+  type: PaymentMethodType
+  brand: string | null
+  last_four: string | null
+  expiry_month: number | null
+  expiry_year: number | null
+  is_default: boolean
+  billing_name: string | null
+  billing_email: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface Invoice {
+  id: string
+  user_id: string
+  subscription_id: string | null
+  amount: number
+  currency: string
+  status: InvoiceStatus
+  description: string | null
+  invoice_number: string | null
+  invoice_date: string
+  period_start: string | null
+  period_end: string | null
+  paid_at: string | null
+  pdf_url: string | null
+  created_at: string
+}
+
+export interface UsageStats {
+  projects_count: number
+  storage_used_bytes: number
+  storage_limit_bytes: number
+  monthly_spend: number
+}
+
+export { ProjectStatus, PipelineStatus, PipelinePhase, AssetType, ChatRole }
