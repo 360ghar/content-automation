@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "test": "tsc --noEmit",
+    "test:boundary-status": "node --experimental-transform-types --test src/hooks/pipelineRealtimeState.test.ts src/pages/pipelineDashboardState.test.ts",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "preview": "vite preview",
     "clean": "rm -rf dist node_modules"
