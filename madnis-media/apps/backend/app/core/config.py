@@ -143,6 +143,10 @@ class Settings(BaseSettings):
     PIPELINE_MAX_RETRIES: int = 3
     PIPELINE_RETRY_BASE_DELAY: float = 2.0
     PIPELINE_RETRY_MAX_DELAY: float = 60.0
+    PIPELINE_IMAGE_CONCURRENCY: int = 4
+    PIPELINE_VIDEO_CONCURRENCY: int = 3
+    PIPELINE_AUDIO_CONCURRENCY: int = 6
+    PIPELINE_SHOT_EXPANSION_CONCURRENCY: int = 3
 
     # Auto-resume on startup
     PIPELINE_AUTO_RESUME_ON_STARTUP: bool = True
@@ -154,11 +158,15 @@ class Settings(BaseSettings):
     # Logging Configuration
     # ======================================================================
 
-    LOG_FILE_ENABLED: bool = True
+    LOG_FILE_ENABLED: bool = False
     LOG_FILE_PATH: str = str((_WORKSPACE_DIR / "logs" / "app.log").resolve())
+    LOG_SESSION_FILE_ENABLED: bool = True
+    LOG_SESSIONS_DIR: str = str((_WORKSPACE_DIR / "logs").resolve())
     LOG_FILE_MAX_BYTES: int = 10_000_000  # 10 MB
     LOG_FILE_BACKUP_COUNT: int = 5
-    LOG_FILE_LEVEL: str = "DEBUG"  # DEBUG for detailed pipeline diagnostics
+    LOG_FILE_LEVEL: str = "INFO"
+    LOG_DEFAULT_MODE: str = "concise"
+    LOG_REQUEST_SLOW_MS: int = 2000
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
@@ -177,6 +185,10 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.APP_ENV == "production"
+
+    @property
+    def is_local_logging_simplified(self) -> bool:
+        return not self.is_production
 
     @property
     def database_url(self) -> str:

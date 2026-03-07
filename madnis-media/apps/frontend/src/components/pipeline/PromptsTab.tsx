@@ -56,6 +56,11 @@ const PromptsTab: React.FC<PromptsTabProps> = ({
                 <Badge variant={prompt.type === 'shot' ? 'info' : prompt.type === 'asset' ? 'success' : 'default'}>
                   {typeLabels[prompt.type]}
                 </Badge>
+                {prompt.phase && (
+                  <Badge variant="default">
+                    {prompt.phase.replace(/_/g, ' ')}
+                  </Badge>
+                )}
                 {prompt.qcScore !== undefined && (
                   <Badge
                     variant={
@@ -78,24 +83,31 @@ const PromptsTab: React.FC<PromptsTabProps> = ({
               </div>
               <div className="flex items-center gap-2">
                 <CopyPromptButton text={prompt.text} />
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => onEdit?.(prompt)}
-                >
-                  Edit
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => onRegenerate?.(prompt)}
-                >
-                  Regenerate
-                </Button>
+                {prompt.editable !== false && (
+                  <>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => onEdit?.(prompt)}
+                    >
+                      Edit
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => onRegenerate?.(prompt)}
+                    >
+                      Regenerate
+                    </Button>
+                  </>
+                )}
               </div>
             </div>
 
-            <p className="text-sm text-surface-700 dark:text-surface-300 mb-3 font-mono bg-surface-50 dark:bg-surface-800 p-3 rounded-lg">
+            <p className={cn(
+              'text-sm text-surface-700 dark:text-surface-300 mb-3 font-mono bg-surface-50 dark:bg-surface-800 p-3 rounded-lg',
+              prompt.isStreaming && 'border border-primary-200 dark:border-primary-800'
+            )}>
               {prompt.text}
             </p>
 

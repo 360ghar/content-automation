@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+import aiofiles
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -17,6 +18,44 @@ from app.pipeline.orchestrator import sync_pipeline_asset_replacement
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+# Magic byte signatures for common file types
+MAGIC_BYTES: dict[bytes, set[str]] = {
+    b"\x89PNG\r\n\x1a\n": {"image/png"},
+    b"\xff\xd8\xff": {"image/jpeg"},
+    b"GIF87a": {"image/gif"},
+    b"GIF89a": {"image/gif"},
+    b"RIFF": {"audio/wav", "video/webm", "audio/webm"},
+    b"\x00\x00\x00": {"video/mp4", "audio/mp4"},  # ftyp box prefix
+    b"\x1a\x45\xdf\xa3": {"video/webm", "audio/webm"},  # EBML/WebM
+    b"%PDF": {"application/pdf"},
+    b"\x00\x00\x01": {"video/mpeg"},
+    b"ftyp": {"video/mp4", "video/quicktime"},  # Appears at offset 4
+}
+
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+UPLOAD_CHUNK_BYTES = 1024 * 1024
+ALLOWED_UPLOAD_CONTENT_TYPES = {
+    "application/json",
+    "application/octet-stream",
+    "application/pdf",
+    "audio/aac",
+    "audio/flac",
+    "audio/mp4",
+    "audio/mpeg",
+    "audio/ogg",
+    "audio/wav",
+    "audio/webm",
+    "audio/x-wav",
+    "image/gif",
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "text/plain",
+    "video/mp4",
+    "video/quicktime",
+    "video/webm",
+}
 
 
 class AssetResponse(BaseModel):
@@ -116,6 +155,99 @@ def _resolve_download_path(file_url: str) -> Path | None:
     return None
 
 
+def _normalize_upload_filename(filename: str | None) -> str:
+    if not filename:
+        return "upload.bin"
+    # Get just the filename without directory components
+    cleaned = Path(filename).name.strip()
+    # Additional sanitization: remove any remaining path separators and null bytes
+    cleaned = cleaned.replace("/", "_").replace("\\", "_").replace("\x00", "")
+    # Remove leading dots to prevent hidden files
+    cleaned = cleaned.lstrip(".")
+    return cleaned or "upload.bin"
+
+
+def _validate_upload_content_type(upload: UploadFile) -> str:
+    content_type = (upload.content_type or "application/octet-stream").lower()
+    if content_type not in ALLOWED_UPLOAD_CONTENT_TYPES:
+        logger.warning(
+            "Upload rejected due to unsupported content type",
+            extra={"content_type": content_type, "upload_filename": upload.filename},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported file content type",
+        )
+    return content_type
+
+
+def _validate_file_magic_bytes(file_path: Path, claimed_content_type: str) -> bool:
+    """Validate that file magic bytes match the claimed content type.
+
+    Returns True if validation passes or if no validation is available for the type.
+    Logs a warning if mismatch detected but doesn't reject the file.
+    """
+    try:
+        with open(file_path, "rb") as f:
+            header = f.read(32)  # Read enough bytes for most signatures
+
+        if len(header) < 2:
+            return True  # Too small to validate
+
+        # Check for exact magic byte matches
+        for magic, valid_types in MAGIC_BYTES.items():
+            if header.startswith(magic):
+                if claimed_content_type in valid_types:
+                    return True
+                # ftyp check at offset 4 for MP4/MOV
+                if magic == b"ftyp" and len(header) > 8:
+                    pass  # Already checked above
+
+        # Special check for ftyp at offset 4 (MP4/MOV)
+        if len(header) >= 8 and header[4:8] == b"ftyp":
+            if claimed_content_type in {"video/mp4", "video/quicktime", "audio/mp4"}:
+                return True
+
+        # Log warning for mismatch but don't reject
+        logger.warning(
+            "File magic bytes don't match claimed content type",
+            extra={
+                "file_path": str(file_path),
+                "claimed_type": claimed_content_type,
+                "header_hex": header[:16].hex() if header else None,
+            },
+        )
+        return True  # Allow through with warning
+
+    except Exception as e:
+        logger.warning(
+            "Failed to validate file magic bytes",
+            extra={"file_path": str(file_path), "error": str(e)},
+        )
+        return True  # Allow through on validation error
+
+
+async def _write_upload_to_storage(upload: UploadFile, target_file: Path) -> int:
+    bytes_written = 0
+    try:
+        async with aiofiles.open(target_file, "wb") as destination:
+            while chunk := await upload.read(UPLOAD_CHUNK_BYTES):
+                bytes_written += len(chunk)
+                if bytes_written > MAX_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                        detail=f"Uploaded file exceeds the {MAX_UPLOAD_BYTES} byte limit",
+                    )
+                await destination.write(chunk)
+    except Exception:
+        if target_file.exists():
+            target_file.unlink()
+        raise
+    finally:
+        await upload.close()
+    return bytes_written
+
+
 @router.get("/projects/{project_id}/assets", response_model=AssetListResponse)
 async def list_assets(
     project_id: UUID,
@@ -136,7 +268,16 @@ async def list_assets(
     )
 
     if status:
-        assets = [asset for asset in assets if asset.get("status") == status.value]
+        status_value = status.value
+        status_groups = {
+            "approved": {"approved", "complete", "completed"},
+            "complete": {"approved", "complete", "completed"},
+            "completed": {"approved", "complete", "completed"},
+            "generating": {"generating", "regenerating", "running"},
+            "regenerating": {"generating", "regenerating", "running"},
+        }
+        allowed_statuses = status_groups.get(status_value, {status_value})
+        assets = [asset for asset in assets if str(asset.get("status")) in allowed_statuses]
 
     total = len(assets)
     start = pagination.offset
@@ -239,19 +380,27 @@ async def upload_asset(
     asset = await _get_asset_or_404(asset_id, asset_repo)
     await _check_project_access(UUID(str(asset["project_id"])), current_user_id, project_repo)
 
-    content = await file.read()
-    logger.debug("Read upload content", extra={"asset_id": str(asset_id), "bytes": len(content)})
+    content_type = _validate_upload_content_type(file)
     storage_dir = Path(settings.STORAGE_PATH) / "uploads"
     storage_dir.mkdir(parents=True, exist_ok=True)
-    target_file = storage_dir / f"{asset_id}_{file.filename or 'upload.bin'}"
-    target_file.write_bytes(content)
+    filename = _normalize_upload_filename(file.filename)
+    target_file = storage_dir / f"{asset_id}_{filename}"
+    bytes_written = await _write_upload_to_storage(file, target_file)
+    logger.debug(
+        "Upload content stored",
+        extra={"asset_id": str(asset_id), "bytes": bytes_written, "content_type": content_type},
+    )
 
     updated = await asset_repo.update_asset(
         asset_id,
         {
             "file_url": str(target_file),
             "status": GenerationStatus.complete.value,
-            "metadata": {"filename": file.filename},
+            "metadata": {
+                "bytes": bytes_written,
+                "content_type": content_type,
+                "filename": filename,
+            },
         },
     )
 
@@ -259,7 +408,12 @@ async def upload_asset(
         UUID(str(asset["project_id"])),
         asset_id=str(asset_id),
         file_url=str(target_file),
-        metadata={"filename": file.filename, "manual_upload": True},
+        metadata={
+            "bytes": bytes_written,
+            "content_type": content_type,
+            "filename": filename,
+            "manual_upload": True,
+        },
     )
 
     logger.info(
@@ -321,12 +475,10 @@ async def upload_asset_for_project(
     )
     await _check_project_access(project_id, current_user_id, project_repo)
 
-    content = await file.read()
-    logger.debug(
-        "Read project upload content", extra={"project_id": str(project_id), "bytes": len(content)}
-    )
+    content_type = _validate_upload_content_type(file)
     storage_dir = Path(settings.STORAGE_PATH) / "uploads"
     storage_dir.mkdir(parents=True, exist_ok=True)
+    filename = _normalize_upload_filename(file.filename)
 
     try:
         asset_type = AssetType(type)
@@ -339,18 +491,40 @@ async def upload_asset_for_project(
         project_id=project_id,
         asset_type=asset_type.value,
         status=GenerationStatus.generating.value,
-        metadata={"filename": file.filename},
+        metadata={"content_type": content_type, "filename": filename},
     )
 
     asset_id = UUID(str(created["id"]))
-    target_file = storage_dir / f"{asset_id}_{file.filename or 'upload.bin'}"
-    target_file.write_bytes(content)
+    target_file = storage_dir / f"{asset_id}_{filename}"
+    try:
+        bytes_written = await _write_upload_to_storage(file, target_file)
+    except HTTPException:
+        await asset_repo.update_asset(asset_id, {"status": GenerationStatus.failed.value})
+        raise
+    except (IOError, OSError) as e:
+        logger.error(
+            "Failed to write upload to storage",
+            extra={"asset_id": str(asset_id), "error": str(e)},
+        )
+        await asset_repo.update_asset(asset_id, {"status": GenerationStatus.failed.value})
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to store uploaded file",
+        ) from e
+
+    # Validate magic bytes match claimed content type
+    _validate_file_magic_bytes(target_file, content_type)
 
     created = await asset_repo.update_asset(
         asset_id,
         {
             "file_url": str(target_file),
             "status": GenerationStatus.complete.value,
+            "metadata": {
+                "bytes": bytes_written,
+                "content_type": content_type,
+                "filename": filename,
+            },
         },
     )
 
@@ -358,7 +532,12 @@ async def upload_asset_for_project(
         project_id,
         asset_id=str(asset_id),
         file_url=str(target_file),
-        metadata={"filename": file.filename, "manual_upload": True},
+        metadata={
+            "bytes": bytes_written,
+            "content_type": content_type,
+            "filename": filename,
+            "manual_upload": True,
+        },
     )
 
     logger.info(

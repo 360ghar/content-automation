@@ -1,12 +1,19 @@
 import logging
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, Request, Response, status
 from pydantic import BaseModel, EmailStr, Field
 
-from app.api.deps import CurrentUser, CurrentUserId
+from app.api.deps import CurrentAccessToken, CurrentUser, CurrentUserId
+from app.core.config import settings
+from app.core.exceptions import (
+    AuthenticationError,
+    InvalidCredentialsError,
+    PermissionDeniedError,
+)
 from app.db import SupabaseClient, UserRepository, get_supabase, get_user_repository
 from app.models import UserPreferences
 
@@ -99,9 +106,35 @@ def _to_user_response(user_data: dict[str, Any]) -> UserProfileResponse:
     )
 
 
-def _is_permission_error(exc: HTTPException) -> bool:
-    detail = str(exc.detail).lower()
-    return "42501" in detail or "permission denied" in detail or "forbidden" in detail
+def _is_permission_error(exc: Exception) -> bool:
+    message = ""
+    if isinstance(exc, PermissionDeniedError):
+        return True
+    if isinstance(exc, AuthenticationError):
+        return exc.error_code == "AUTH_PROFILE_ACCESS_DENIED"
+    detail = getattr(exc, "detail", None)
+    if detail is not None:
+        message = str(detail).lower()
+    else:
+        message = str(exc).lower()
+    return "42501" in message or "permission denied" in message or "forbidden" in message
+
+
+def _password_reset_redirect_url(request: Request) -> str | None:
+    origin = request.headers.get("origin")
+    if origin:
+        return f"{origin.rstrip('/')}/reset-password"
+
+    referer = request.headers.get("referer")
+    if referer:
+        parsed = urlsplit(referer)
+        if parsed.scheme and parsed.netloc:
+            return f"{parsed.scheme}://{parsed.netloc}/reset-password"
+
+    if settings.CORS_ORIGINS:
+        return f"{settings.CORS_ORIGINS[0].rstrip('/')}/reset-password"
+
+    return None
 
 
 async def _ensure_profile(
@@ -162,7 +195,10 @@ async def signup(
     user_id = user_payload.get("id")
     if not user_id:
         logger.error("Signup session missing user id", extra={"email": request.email.lower()})
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Failed to create user")
+        raise AuthenticationError(
+            message="Failed to create user",
+            error_code="AUTH_SIGNUP_FAILED",
+        )
 
     try:
         profile = await _ensure_profile(
@@ -172,12 +208,12 @@ async def signup(
             access_token=session_data.get("access_token"),
             full_name=request.full_name,
         )
-    except HTTPException as exc:
+    except Exception as exc:
         if _is_permission_error(exc):
             logger.warning("Profile access denied after signup", extra={"user_id": str(user_id)})
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Profile access denied",
+            raise PermissionDeniedError(
+                message="Profile access denied",
+                error_code="AUTH_PROFILE_ACCESS_DENIED",
             ) from exc
         raise
 
@@ -214,7 +250,7 @@ async def login(
     user_id = user_payload.get("id")
     if not user_id:
         logger.warning("Login failed due to missing user id in session")
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
+        raise InvalidCredentialsError()
 
     try:
         profile = await _ensure_profile(
@@ -224,12 +260,12 @@ async def login(
             access_token=session_data.get("access_token"),
             full_name=user_payload.get("user_metadata", {}).get("full_name"),
         )
-    except HTTPException as exc:
+    except Exception as exc:
         if _is_permission_error(exc):
             logger.warning("Profile access denied during login", extra={"user_id": str(user_id)})
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Profile access denied",
+            raise PermissionDeniedError(
+                message="Profile access denied",
+                error_code="AUTH_PROFILE_ACCESS_DENIED",
             ) from exc
         raise
 
@@ -251,9 +287,13 @@ async def login(
 
 
 @router.post("/logout", response_model=MessageResponse)
-async def logout(current_user: CurrentUser) -> MessageResponse:
+async def logout(
+    current_user: CurrentUser,
+    access_token: CurrentAccessToken,
+    supabase: SupabaseClient = Depends(get_supabase),
+) -> MessageResponse:
     logger.info("Logout requested", extra={"user_id": str(current_user.get("id"))})
-    _ = current_user
+    await supabase.sign_out(access_token)
     return MessageResponse(message="Successfully logged out")
 
 
@@ -290,16 +330,26 @@ async def resend_confirmation(
 
 
 @router.post("/forgot-password", response_model=MessageResponse)
-async def forgot_password(request: ForgotPasswordRequest) -> MessageResponse:
+async def forgot_password(
+    request: ForgotPasswordRequest,
+    http_request: Request,
+    supabase: SupabaseClient = Depends(get_supabase),
+) -> MessageResponse:
     logger.info("Forgot password requested", extra={"email": request.email.lower()})
-    _ = request
+    await supabase.send_password_reset_email(
+        request.email.lower(),
+        redirect_to=_password_reset_redirect_url(http_request),
+    )
     return MessageResponse(message="Password reset email sent if account exists")
 
 
 @router.post("/reset-password", response_model=MessageResponse)
-async def reset_password(request: ResetPasswordRequest) -> MessageResponse:
+async def reset_password(
+    request: ResetPasswordRequest,
+    supabase: SupabaseClient = Depends(get_supabase),
+) -> MessageResponse:
     logger.info("Reset password requested")
-    _ = request
+    await supabase.reset_password(request.token, request.new_password)
     return MessageResponse(message="Password successfully reset")
 
 
@@ -312,10 +362,7 @@ async def get_current_user_profile(
     user_data = await user_repo.get_profile(current_user_id)
     if user_data is None:
         logger.warning("Current user profile not found", extra={"user_id": str(current_user_id)})
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found",
-        )
+        raise AuthenticationError(message="User not found", error_code="AUTH_USER_NOT_FOUND")
     logger.debug("Current user profile fetched", extra={"user_id": str(current_user_id)})
     return _to_user_response(user_data)
 

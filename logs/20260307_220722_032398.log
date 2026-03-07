@@ -1,0 +1,44 @@
+2026-03-07 22:07:22,032 | INFO     | logger               | Session file logging enabled | session_log_path=/Users/sakshammittal/Documents/temp/content-generation/logs/20260307_220722_032398.log
+2026-03-07 22:07:22,033 | INFO     | main                 | Starting Madnis Media in development mode
+2026-03-07 22:07:22,033 | INFO     | main                 | Initializing application...
+2026-03-07 22:07:22,078 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=4a664410-3f30-4917-9bcd-573df288159e status=checkpoint
+2026-03-07 22:07:22,078 | INFO     | orchestrator         | Pipeline resume requested | project_id=4a664410-3f30-4917-9bcd-573df288159e
+2026-03-07 22:07:22,111 | INFO     | supabase             | Supabase client initialized
+2026-03-07 22:07:22,115 | INFO     | supabase             | Supabase admin client initialized
+2026-03-07 22:07:22,407 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1 status=running
+2026-03-07 22:07:22,409 | INFO     | orchestrator         | Pipeline resume requested | project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1
+2026-03-07 22:07:22,634 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=c9f37400-8350-430a-bc1f-634a0cfc509b status=running
+2026-03-07 22:07:22,635 | INFO     | orchestrator         | Pipeline resume requested | project_id=c9f37400-8350-430a-bc1f-634a0cfc509b
+2026-03-07 22:07:22,858 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=225445fb-638b-4bbb-830a-58ae5d6b907b status=checkpoint
+2026-03-07 22:07:22,859 | INFO     | orchestrator         | Pipeline resume requested | project_id=225445fb-638b-4bbb-830a-58ae5d6b907b
+2026-03-07 22:07:23,748 | INFO     | ws                   | WebSocket connection requested | project_id=e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 22:07:24,207 | INFO     | ws                   | WebSocket authenticated | project_id=e42639ae-40cb-4fef-80a1-a40d6f511837 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 22:07:24,208 | INFO     | websocket            | WebSocket connected for project e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 22:07:45,389 | INFO     | ws                   | Client disconnected from project e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 22:07:45,396 | INFO     | websocket            | WebSocket disconnected from project e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 22:07:45,782 | INFO     | auth                 | Fetching current user profile | user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 22:07:46,347 | INFO     | main                 | GET /auth/me -> 200 (824.40 ms)
+2026-03-07 22:07:46,561 | INFO     | auth                 | Fetching current user profile | user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 22:07:46,767 | INFO     | ws                   | WebSocket connection requested | project_id=e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 22:07:47,175 | INFO     | ws                   | WebSocket authenticated | project_id=e42639ae-40cb-4fef-80a1-a40d6f511837 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 22:07:47,176 | INFO     | websocket            | WebSocket connected for project e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 22:07:47,178 | INFO     | main                 | GET /auth/me -> 200 (828.89 ms)
+2026-03-07 22:07:47,473 | WARNING  | websocket            | Failed to send personal message: 
+2026-03-07 22:07:47,682 | INFO     | ws                   | WebSocket connection requested | project_id=e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 22:07:48,086 | INFO     | ws                   | WebSocket authenticated | project_id=e42639ae-40cb-4fef-80a1-a40d6f511837 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 22:07:48,088 | INFO     | websocket            | WebSocket connected for project e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 22:07:48,325 | INFO     | ws                   | Client disconnected from project e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 22:07:48,325 | INFO     | websocket            | WebSocket disconnected from project e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 22:07:48,332 | INFO     | projects             | Fetching project details | project_id=e42639ae-40cb-4fef-80a1-a40d6f511837 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 22:07:48,731 | INFO     | pipeline             | Fetching pipeline status | project_id=e42639ae-40cb-4fef-80a1-a40d6f511837 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 22:07:49,128 | INFO     | main                 | GET /projects/e42639ae-40cb-4fef-80a1-a40d6f511837 -> 200 (2568.74 ms)
+2026-03-07 22:07:49,130 | INFO     | main                 | GET /projects/e42639ae-40cb-4fef-80a1-a40d6f511837/pipeline/status -> 200 (2569.97 ms)
+2026-03-07 22:07:49,133 | INFO     | assets               | Listing assets | project_id=e42639ae-40cb-4fef-80a1-a40d6f511837 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 22:07:49,584 | INFO     | assets               | Assets listed | count=0 page=1 project_id=e42639ae-40cb-4fef-80a1-a40d6f511837 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 22:07:49,591 | INFO     | chat                 | Fetching chat history | page=1 project_id=e42639ae-40cb-4fef-80a1-a40d6f511837 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 22:07:50,205 | INFO     | chat                 | Chat history fetched | count=2 project_id=e42639ae-40cb-4fef-80a1-a40d6f511837 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 22:07:50,207 | INFO     | main                 | GET /projects/e42639ae-40cb-4fef-80a1-a40d6f511837/assets -> 200 (3646.48 ms)
+2026-03-07 22:07:50,209 | INFO     | main                 | GET /projects/e42639ae-40cb-4fef-80a1-a40d6f511837/messages -> 200 (3031.45 ms)
+2026-03-07 22:09:11,329 | INFO     | ws                   | Client disconnected from project e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 22:09:11,331 | INFO     | websocket            | WebSocket disconnected from project e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 22:09:11,429 | INFO     | main                 | Shutting down application...

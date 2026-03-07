@@ -29,15 +29,18 @@ const Tabs: React.FC<TabsProps> = ({
   className,
 }) => {
   const [selectedValue, setSelectedValue] = useState(value || defaultValue || items[0]?.value)
+  const resolvedValue = value ?? selectedValue
 
   const handleValueChange = (newValue: string) => {
-    setSelectedValue(newValue)
+    if (value === undefined) {
+      setSelectedValue(newValue)
+    }
     onChange?.(newValue)
   }
 
   return (
     <TabsPrimitive.Root
-      value={selectedValue}
+      value={resolvedValue}
       onValueChange={handleValueChange}
       className={cn('w-full', className)}
     >

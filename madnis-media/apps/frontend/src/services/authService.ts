@@ -1,9 +1,12 @@
 import { api } from './api'
 import type { User, Session, SignupResponse } from '../types'
 
-interface LoginResponse {
-  session: Session
-  user: User
+export interface LoginResponse {
+  access_token: string
+  refresh_token: string
+  expires_in?: number
+  session?: Session
+  user?: User
 }
 
 interface ResetPasswordResponse {
@@ -16,8 +19,8 @@ interface UpdatePasswordRequest {
 }
 
 interface UpdateProfileRequest {
-  full_name?: string
-  avatar_url?: string
+  full_name?: string | null
+  avatar_url?: string | null
 }
 
 export const authService = {

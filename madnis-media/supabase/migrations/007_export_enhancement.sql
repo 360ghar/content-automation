@@ -79,6 +79,7 @@ CREATE INDEX IF NOT EXISTS idx_pipeline_prompts_created_at ON pipeline_prompts(c
 
 ALTER TABLE pipeline_prompts ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Users can view own project pipeline prompts" ON pipeline_prompts;
 CREATE POLICY "Users can view own project pipeline prompts"
     ON pipeline_prompts FOR SELECT
     USING (
@@ -89,6 +90,7 @@ CREATE POLICY "Users can view own project pipeline prompts"
         )
     );
 
+DROP POLICY IF EXISTS "Users can create pipeline prompts in own projects" ON pipeline_prompts;
 CREATE POLICY "Users can create pipeline prompts in own projects"
     ON pipeline_prompts FOR INSERT
     WITH CHECK (
@@ -99,6 +101,7 @@ CREATE POLICY "Users can create pipeline prompts in own projects"
         )
     );
 
+DROP POLICY IF EXISTS "Service role can manage all pipeline prompts" ON pipeline_prompts;
 CREATE POLICY "Service role can manage all pipeline prompts"
     ON pipeline_prompts FOR ALL
     TO service_role

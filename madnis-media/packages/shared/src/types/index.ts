@@ -10,6 +10,15 @@ export interface Project {
 export enum ProjectStatus {
   DRAFT = 'draft',
   ACTIVE = 'active',
+  IDEATION = 'ideation',
+  SCRIPT_GENERATION = 'script_generation',
+  ASSET_GENERATION = 'asset_generation',
+  VIDEO_GENERATION = 'video_generation',
+  AUDIO_PRODUCTION = 'audio_production',
+  ASSEMBLY = 'assembly',
+  PAUSED = 'paused',
+  CANCELLED = 'cancelled',
+  CHECKPOINT = 'checkpoint',
   COMPLETED = 'completed',
   ARCHIVED = 'archived',
   FAILED = 'failed',
@@ -19,7 +28,7 @@ export interface Pipeline {
   id: string
   project_id: string
   status: PipelineStatus
-  current_phase: PipelinePhase
+  current_phase: PipelinePhaseState
   created_at: string
   updated_at: string
 }
@@ -29,6 +38,7 @@ export enum PipelineStatus {
   RUNNING = 'running',
   PAUSED = 'paused',
   CHECKPOINT = 'checkpoint',
+  CANCELLED = 'cancelled',
   COMPLETED = 'completed',
   FAILED = 'failed',
 }
@@ -44,13 +54,22 @@ export enum PipelinePhase {
   ASSEMBLY_EXPORT = 'assembly_export',
 }
 
+export type PipelinePhaseState = PipelinePhase | 'idle'
+
 export interface Asset {
   id: string
   project_id: string
-  type: AssetType
+  type: AssetTypeValue
   url: string
+  file_url?: string | null
+  thumbnail_url?: string | null
+  status?: string
   metadata: Record<string, unknown>
+  shot_id?: string | null
+  character_id?: string | null
+  location_id?: string | null
   created_at: string
+  updated_at?: string
 }
 
 export enum AssetType {
@@ -60,6 +79,20 @@ export enum AssetType {
   SCRIPT = 'script',
   THUMBNAIL = 'thumbnail',
 }
+
+export type AssetTypeValue =
+  | AssetType
+  | 'style_frame'
+  | 'character_reference'
+  | 'character_ref'
+  | 'location_background'
+  | 'location_ref'
+  | 'prop_reference'
+  | 'start_frame'
+  | 'video_clip'
+  | 'audio_dialogue'
+  | 'audio_music'
+  | 'audio_sfx'
 
 export interface ChatMessage {
   id: string
@@ -73,6 +106,7 @@ export enum ChatRole {
   USER = 'user',
   ASSISTANT = 'assistant',
   SYSTEM = 'system',
+  AI = 'ai',
 }
 
 export interface Domain {

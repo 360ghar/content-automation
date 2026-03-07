@@ -5,6 +5,8 @@ Provides standardized error handling with error codes, HTTP status codes,
 and user-friendly messages for consistent API error responses.
 """
 
+from __future__ import annotations
+
 from typing import Any, Dict, Optional
 
 from fastapi import status
@@ -31,14 +33,21 @@ class MadnisMediaException(Exception):  # noqa: N818
             self.error_code = error_code
         super().__init__(self.message)
 
-    def to_dict(self) -> Dict[str, Any]:
-        """Convert exception to API response format."""
-        response = {
-            "error": self.message,
+    def to_response(self, request_id: str | None = None) -> Dict[str, Any]:
+        """Convert exception to standardized API response format."""
+        response: Dict[str, Any] = {
             "code": self.error_code,
-            "details": self.details,
+            "message": self.message,
+            "details": self.details or None,
+            "statusCode": self.status_code,
         }
+        if request_id:
+            response["requestId"] = request_id
         return response
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Backward-compatible alias for response serialization."""
+        return self.to_response()
 
 
 # ============================================================================
@@ -65,7 +74,7 @@ class EmailNotConfirmedError(MadnisMediaException):
     """Raised when user tries to login but email is not verified."""
 
     status_code = status.HTTP_401_UNAUTHORIZED
-    error_code = "EMAIL_NOT_CONFIRMED"
+    error_code = "AUTH_EMAIL_NOT_CONFIRMED"
 
     def __init__(
         self,
@@ -90,11 +99,54 @@ class PermissionDeniedError(MadnisMediaException):
         self,
         message: str = "You don't have permission to perform this action",
         resource_type: Optional[str] = None,
+        error_code: Optional[str] = None,
     ):
         details = {}
         if resource_type:
             details["resource_type"] = resource_type
-        super().__init__(message, details)
+        super().__init__(message, details, error_code)
+
+
+class InvalidCredentialsError(AuthenticationError):
+    """Raised when the provided credentials are invalid."""
+
+    error_code = "AUTH_INVALID_CREDENTIALS"
+
+    def __init__(self, message: str = "Incorrect email or password"):
+        super().__init__(message=message, error_code=self.error_code)
+
+
+class InvalidTokenError(AuthenticationError):
+    """Raised when an access or refresh token is invalid."""
+
+    error_code = "AUTH_INVALID_TOKEN"
+
+    def __init__(
+        self,
+        message: str = "Invalid token",
+        details: Optional[Dict[str, Any]] = None,
+    ):
+        super().__init__(message=message, details=details, error_code=self.error_code)
+
+
+class UserAlreadyExistsError(MadnisMediaException):
+    """Raised when creating an account that already exists."""
+
+    status_code = status.HTTP_409_CONFLICT
+    error_code = "AUTH_USER_ALREADY_EXISTS"
+
+    def __init__(self, message: str = "User already exists"):
+        super().__init__(message)
+
+
+class ResetTokenExpiredError(MadnisMediaException):
+    """Raised when a password reset token is invalid or expired."""
+
+    status_code = status.HTTP_400_BAD_REQUEST
+    error_code = "AUTH_RESET_TOKEN_EXPIRED"
+
+    def __init__(self, message: str = "Invalid or expired reset token"):
+        super().__init__(message)
 
 
 # ============================================================================

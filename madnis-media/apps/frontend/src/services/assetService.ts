@@ -74,12 +74,7 @@ export const assetService = {
     const query = filters
       ? {
           asset_type: filters.type,
-          status:
-            filters.status === 'approved'
-              ? 'complete'
-              : filters.status === 'regenerating'
-                ? 'generating'
-                : filters.status,
+          status: filters.status,
           page: filters.page,
           page_size: filters.limit,
         }

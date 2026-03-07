@@ -2,7 +2,7 @@
 
 Provides tree-structured logs with color-coded levels and module names
 for easy scanning and understanding of pipeline flow.
-Also supports file logging with rotation for persistent log retention.
+Also supports one session log file per server run.
 """
 
 import logging
@@ -15,6 +15,7 @@ from rich.console import Console
 from rich.logging import RichHandler
 from rich.text import Text
 
+from app.core.config import settings
 from app.utils.request_context import get_request_context
 
 # Color scheme for different log levels
@@ -37,10 +38,23 @@ MODULE_COLORS = [
 
 _module_color_cache: dict[str, str] = {}
 _BASE_LOG_RECORD_KEYS = set(logging.makeLogRecord({}).__dict__.keys())
+_REQUEST_CONTEXT_KEYS = frozenset({"client_ip", "duration_ms", "method", "path", "request_id", "status_code"})
+
+_session_file_initialized: bool = False
+
+
+def _filtered_request_context(context_fields: dict[str, Any]) -> dict[str, Any]:
+    if not settings.is_local_logging_simplified:
+        return context_fields
+    return {
+        key: value
+        for key, value in context_fields.items()
+        if key not in _REQUEST_CONTEXT_KEYS
+    }
 
 
 def _extract_structured_fields(record: logging.LogRecord) -> dict[str, Any]:
-    context_fields = getattr(record, "_request_context", {})
+    context_fields = _filtered_request_context(getattr(record, "_request_context", {}))
     extras = {
         key: value
         for key, value in record.__dict__.items()
@@ -57,8 +71,9 @@ def _extract_structured_fields(record: logging.LogRecord) -> dict[str, Any]:
 class RequestContextFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         context = get_request_context()
-        record._request_context = context
-        for key, value in context.items():
+        filtered_context = _filtered_request_context(context)
+        record._request_context = filtered_context
+        for key, value in filtered_context.items():
             if key not in record.__dict__:
                 record.__dict__[key] = value
         return True
@@ -232,64 +247,41 @@ class FileLogFormatter(logging.Formatter):
         return f"{s},{milliseconds:03d}"
 
 
-def setup_logging(
+def build_session_log_filename(started_at: datetime) -> str:
+    return f"{started_at.strftime('%Y%m%d_%H%M%S_%f')}.log"
+
+
+def should_emit_repository_log(level: int, mode: str | None = None) -> bool:
+    resolved_mode = (mode or settings.LOG_DEFAULT_MODE or "concise").lower()
+    if resolved_mode != "concise":
+        return True
+    return level >= logging.ERROR
+
+
+def setup_console_logging(
     level: int = logging.INFO,
-    log_file_enabled: bool = True,
-    log_file_path: str = "./logs/app.log",
-    log_file_max_bytes: int = 10_000_000,
-    log_file_backup_count: int = 5,
     log_file_level: str = "DEBUG",
 ) -> None:
-    """Set up Rich hierarchical logging for the application with optional file logging.
+    """Set up console-only logging. Safe to call at module import time.
 
-    Args:
-        level: The logging level for console output (default: INFO)
-        log_file_enabled: Whether to enable file logging (default: True)
-        log_file_path: Path to the log file (default: ./logs/app.log)
-        log_file_max_bytes: Max size of log file before rotation (default: 10MB)
-        log_file_backup_count: Number of backup files to keep (default: 5)
-        log_file_level: Log level for file output (default: DEBUG)
+    Configures the Rich console handler and silences noisy loggers.
+    File handlers are NOT added here — use ``setup_file_logging()``
+    inside the FastAPI lifespan for that.
     """
-    # Remove any existing handlers
     root_logger = logging.getLogger()
-    root_logger.handlers = []
-    root_logger.setLevel(min(level, getattr(logging, log_file_level.upper(), logging.DEBUG)))
+    for handler in root_logger.handlers[:]:
+        root_logger.removeHandler(handler)
+        handler.close()
 
-    # Add console handler (Rich hierarchical)
+    resolved_file_level = getattr(logging, log_file_level.upper(), logging.DEBUG)
+    root_logger.setLevel(min(level, resolved_file_level))
+
     console_handler = HierarchicalRichHandler()
     console_handler.setFormatter(StructuredFormatter())
     console_handler.setLevel(level)
     console_handler.addFilter(RequestContextFilter())
     root_logger.addHandler(console_handler)
 
-    # Add file handler if enabled
-    if log_file_enabled:
-        try:
-            # Create logs directory if it doesn't exist
-            log_path = Path(log_file_path)
-            log_path.parent.mkdir(parents=True, exist_ok=True)
-
-            file_handler = RotatingFileHandler(
-                filename=log_file_path,
-                maxBytes=log_file_max_bytes,
-                backupCount=log_file_backup_count,
-                encoding="utf-8",
-            )
-            file_handler.setFormatter(FileLogFormatter())
-            file_handler.setLevel(getattr(logging, log_file_level.upper(), logging.DEBUG))
-            file_handler.addFilter(RequestContextFilter())
-            root_logger.addHandler(file_handler)
-
-            # Log that file logging is active (will go to both handlers)
-            logging.getLogger(__name__).info(
-                f"File logging enabled: {log_file_path} "
-                f"(max_bytes={log_file_max_bytes}, backups={log_file_backup_count})"
-            )
-        except Exception as e:
-            # If file logging fails, at least we have console logging
-            logging.getLogger(__name__).warning(f"Failed to set up file logging: {e}")
-
-    # Reduce noise from third-party libraries (they log full API requests at DEBUG)
     for noisy_logger in (
         "httpx",
         "httpcore",
@@ -301,6 +293,129 @@ def setup_logging(
         "http_sse",
     ):
         logging.getLogger(noisy_logger).setLevel(logging.WARNING)
+
+
+def setup_file_logging(
+    log_file_enabled: bool = True,
+    log_file_path: str = "./logs/app.log",
+    log_session_file_enabled: bool = True,
+    log_sessions_dir: str = "./logs",
+    log_file_max_bytes: int = 10_000_000,
+    log_file_backup_count: int = 5,
+    log_file_level: str = "DEBUG",
+    session_started_at: datetime | None = None,
+) -> None:
+    """Add file handlers to the root logger. Call once inside FastAPI lifespan.
+
+    Guarded: subsequent calls are no-ops so that ``uvicorn --reload``
+    re-imports do not create duplicate log files.
+    Pass *session_started_at* to override the timestamp (useful for tests).
+    """
+    global _session_file_initialized
+    if _session_file_initialized:
+        return
+    _session_file_initialized = True
+
+    root_logger = logging.getLogger()
+    resolved_file_level = getattr(logging, log_file_level.upper(), logging.DEBUG)
+
+    if log_session_file_enabled:
+        try:
+            started_at = session_started_at or datetime.now()
+            sessions_dir = Path(log_sessions_dir)
+            sessions_dir.mkdir(parents=True, exist_ok=True)
+            session_log_path = sessions_dir / build_session_log_filename(started_at)
+
+            session_handler = RotatingFileHandler(
+                filename=session_log_path,
+                maxBytes=log_file_max_bytes,
+                backupCount=log_file_backup_count,
+                encoding="utf-8",
+            )
+            session_handler.setFormatter(FileLogFormatter())
+            session_handler.setLevel(resolved_file_level)
+            session_handler.addFilter(RequestContextFilter())
+            root_logger.addHandler(session_handler)
+            logging.getLogger(__name__).info(
+                "Session file logging enabled",
+                extra={"session_log_path": str(session_log_path.resolve())},
+            )
+        except Exception as e:
+            logging.getLogger(__name__).warning(f"Failed to set up session file logging: {e}")
+
+    if log_file_enabled:
+        try:
+            log_path = Path(log_file_path)
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            file_handler = RotatingFileHandler(
+                filename=log_path,
+                maxBytes=log_file_max_bytes,
+                backupCount=log_file_backup_count,
+                encoding="utf-8",
+            )
+            file_handler.setFormatter(FileLogFormatter())
+            file_handler.setLevel(resolved_file_level)
+            file_handler.addFilter(RequestContextFilter())
+            root_logger.addHandler(file_handler)
+
+            logging.getLogger(__name__).info(
+                "Legacy shared file logging enabled",
+                extra={
+                    "log_file_path": str(log_path.resolve()),
+                    "max_bytes": log_file_max_bytes,
+                    "backups": log_file_backup_count,
+                },
+            )
+        except Exception as e:
+            logging.getLogger(__name__).warning(f"Failed to set up file logging: {e}")
+
+
+def _reset_file_logging_guard() -> None:
+    """Reset the file logging guard. For test use only."""
+    global _session_file_initialized
+    _session_file_initialized = False
+
+
+def setup_logging(
+    level: int = logging.INFO,
+    log_file_enabled: bool = True,
+    log_file_path: str = "./logs/app.log",
+    log_session_file_enabled: bool = True,
+    log_sessions_dir: str = "./logs",
+    log_file_max_bytes: int = 10_000_000,
+    log_file_backup_count: int = 5,
+    log_file_level: str = "DEBUG",
+    session_started_at: datetime | None = None,
+) -> None:
+    """Set up Rich hierarchical logging for the application with optional file logging.
+
+    Backward-compatible wrapper that calls both ``setup_console_logging()``
+    and ``setup_file_logging()``. The guard is reset before adding file
+    handlers so that tests can call this function repeatedly.
+
+    Args:
+        level: The logging level for console output (default: INFO)
+        log_file_enabled: Whether to enable legacy shared file logging (default: True)
+        log_file_path: Path to the log file (default: ./logs/app.log)
+        log_session_file_enabled: Whether to enable per-session file logging
+        log_sessions_dir: Directory for session log files
+        log_file_max_bytes: Max size of log file before rotation (default: 10MB)
+        log_file_backup_count: Number of backup files to keep (default: 5)
+        log_file_level: Log level for file output (default: DEBUG)
+        session_started_at: Optional fixed session start time for deterministic tests
+    """
+    setup_console_logging(level=level, log_file_level=log_file_level)
+    _reset_file_logging_guard()
+    setup_file_logging(
+        log_file_enabled=log_file_enabled,
+        log_file_path=log_file_path,
+        log_session_file_enabled=log_session_file_enabled,
+        log_sessions_dir=log_sessions_dir,
+        log_file_max_bytes=log_file_max_bytes,
+        log_file_backup_count=log_file_backup_count,
+        log_file_level=log_file_level,
+        session_started_at=session_started_at,
+    )
 
 
 def get_logger(name: str) -> logging.Logger:

@@ -9,6 +9,9 @@ import {
   Eye,
   Loader2,
   Sparkles,
+  Clapperboard,
+  FileText,
+  Wand2,
 } from 'lucide-react'
 import type { CurrentOperation } from '../../types'
 
@@ -24,6 +27,9 @@ const typeConfig = {
   video: { icon: <Video className="h-5 w-5" />, label: 'Video' },
   audio: { icon: <Music className="h-5 w-5" />, label: 'Audio' },
   qc: { icon: <Eye className="h-5 w-5" />, label: 'QC' },
+  script: { icon: <FileText className="h-5 w-5" />, label: 'Script' },
+  shot_prompt: { icon: <Clapperboard className="h-5 w-5" />, label: 'Shot Prompt' },
+  assembly: { icon: <Wand2 className="h-5 w-5" />, label: 'Assembly' },
 }
 
 export const CurrentOperationCard: React.FC<CurrentOperationCardProps> = ({
@@ -32,6 +38,7 @@ export const CurrentOperationCard: React.FC<CurrentOperationCardProps> = ({
   className,
 }) => {
   const config = typeConfig[operation.type] || typeConfig.asset
+  const resolvedThumbnail = thumbnailUrl || operation.thumbnailUrl
 
   return (
     <Card className={cn('border-l-4 border-l-primary-500', className)}>
@@ -39,10 +46,10 @@ export const CurrentOperationCard: React.FC<CurrentOperationCardProps> = ({
         <div className="flex items-start gap-3">
           {/* Thumbnail or icon */}
           <div className="flex-shrink-0">
-            {thumbnailUrl ? (
+            {resolvedThumbnail ? (
               <div className="w-16 h-12 rounded-md overflow-hidden bg-surface-200 dark:bg-surface-700">
                 <img
-                  src={thumbnailUrl}
+                  src={resolvedThumbnail}
                   alt="Current"
                   className="w-full h-full object-cover"
                 />
@@ -66,6 +73,12 @@ export const CurrentOperationCard: React.FC<CurrentOperationCardProps> = ({
             <p className="text-sm text-surface-700 dark:text-surface-300 mb-2">
               {operation.label}
             </p>
+
+            {(operation.streamText || operation.promptText) && (
+              <p className="mb-2 line-clamp-4 text-xs text-surface-500 dark:text-surface-400">
+                {operation.streamText || operation.promptText}
+              </p>
+            )}
 
             {/* Progress bar */}
             <div className="space-y-1">

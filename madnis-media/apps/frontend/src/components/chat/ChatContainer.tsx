@@ -2,6 +2,7 @@ import React, { useRef, useEffect, useState, useCallback } from 'react'
 import { cn } from '../../lib/utils'
 import { ChatMessage } from './ChatMessage'
 import { TypingIndicator } from './TypingIndicator'
+import { PipelineChatFeed } from './PipelineChatFeed'
 import type { Message } from '../../types'
 import type { InlineAction } from './InlineActions'
 
@@ -14,6 +15,12 @@ interface ChatContainerProps {
   onRegenerate?: (message: Message) => void
   actions?: Map<string, InlineAction[]>
   className?: string
+  /** Show pipeline feed entries inline after chat messages */
+  showPipelineFeed?: boolean
+  /** Project ID for pipeline feed (required when showPipelineFeed is true) */
+  projectId?: string
+  /** Aspect ratio for skeleton loaders */
+  aspectRatio?: string
 }
 
 const ChatContainer: React.FC<ChatContainerProps> = ({
@@ -25,6 +32,9 @@ const ChatContainer: React.FC<ChatContainerProps> = ({
   onRegenerate,
   actions,
   className,
+  showPipelineFeed = false,
+  projectId,
+  aspectRatio,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -95,6 +105,13 @@ const ChatContainer: React.FC<ChatContainerProps> = ({
             />
           </div>
         ))
+      )}
+
+      {showPipelineFeed && projectId && (
+        <PipelineChatFeed
+          projectId={projectId}
+          aspectRatio={aspectRatio}
+        />
       )}
 
       {isStreaming && messages[messages.length - 1]?.isStreaming === false && (

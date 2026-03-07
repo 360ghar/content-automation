@@ -87,7 +87,7 @@ const Sidebar: React.FC<SidebarProps> = ({ className }) => {
   return (
     <aside
       className={cn(
-        'flex flex-col h-full bg-white dark:bg-surface-950 border-r border-neutral-200 dark:border-surface-800',
+        'relative flex flex-col h-full bg-white dark:bg-surface-950 border-r border-neutral-200 dark:border-surface-800',
         'transition-all duration-300 ease-smooth',
         sidebarCollapsed ? 'w-16' : 'w-56',
         className

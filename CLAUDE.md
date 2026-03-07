@@ -214,7 +214,7 @@ Uses **Zustand** stores (`src/stores/`):
 ## Database Schema
 
 Key tables (see `madnis-media/supabase/migrations/`):
-- **000_drop_and_recreate.sql** - Complete schema reset (drops all, recreates everything)
+- **manual/000_drop_and_recreate.sql** - Manual schema reset script (not part of migration chain)
 - **001_initial_schema.sql** - Core schema (users, projects, characters, locations, props, shots, assets)
 - `users` - Profiles extending Supabase auth
 - `projects` - Video projects with JSONB for `creative_brief`, `master_script`, `pipeline_status`

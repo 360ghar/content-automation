@@ -394,6 +394,8 @@ async def regenerate_asset(
             extra={"project_id": str(project_id), "error": str(e)},
         )
         raise HTTPException(status_code=503, detail=str(e))
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception(
             "Asset regeneration failed",

@@ -4,6 +4,7 @@ import { Shot } from './types'
 import { Card } from '../ui/Card'
 import { ProgressBar } from '../ui/ProgressBar'
 import { Badge } from '../ui/Badge'
+import { Skeleton } from '../ui/Skeleton'
 
 interface CurrentlyGeneratingProps {
   shot: Shot
@@ -40,15 +41,10 @@ const CurrentlyGenerating: React.FC<CurrentlyGeneratingProps> = ({
             className="w-full h-full object-cover"
           />
         ) : (
-          <div className="w-full h-full flex items-center justify-center">
-            <div className="text-center">
-              <div className="w-12 h-12 mx-auto mb-2 rounded-full bg-primary-100 flex items-center justify-center">
-                <svg className="w-6 h-6 text-primary-500 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                </svg>
-              </div>
-              <span className="text-sm text-surface-500 dark:text-surface-400">Generating...</span>
-            </div>
+          <div className="flex h-full flex-col justify-end gap-3 p-4">
+            <Skeleton variant="rectangular" height={120} className="w-full" />
+            <Skeleton variant="text" width="72%" />
+            <Skeleton variant="text" width="54%" />
           </div>
         )}
 
@@ -82,6 +78,15 @@ const CurrentlyGenerating: React.FC<CurrentlyGeneratingProps> = ({
         <div className="mt-3 pt-3 border-t border-surface-200 dark:border-surface-700">
           <p className="text-xs text-surface-500 dark:text-surface-400 mb-1">Motion</p>
           <p className="text-sm text-surface-700 dark:text-surface-300">{shot.motionDescription}</p>
+        </div>
+      )}
+
+      {(shot.streamText || shot.prompt) && (
+        <div className="mt-3 border-t border-surface-200 pt-3 dark:border-surface-700">
+          <p className="mb-1 text-xs text-surface-500 dark:text-surface-400">Prompt Stream</p>
+          <p className="text-sm text-surface-700 dark:text-surface-300">
+            {shot.streamText || shot.prompt}
+          </p>
         </div>
       )}
     </Card>

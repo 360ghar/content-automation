@@ -1,5 +1,7 @@
+import asyncio
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
@@ -12,6 +14,9 @@ from app.models import ShotDefinition
 from app.services.ai_provider_service import get_ai_service
 
 logger = logging.getLogger(__name__)
+
+StreamHandler = Callable[[str], Awaitable[None]]
+PreviewFormatter = Callable[[Any], str | None]
 
 
 class QCResult(BaseModel):
@@ -85,7 +90,74 @@ class QCAgent:
             system_prompt=QC_SYSTEM_PROMPT,
         )
 
-    async def evaluate_asset(self, image_url: str, specification: dict[str, Any]) -> QCResult:
+    async def _run_streamed_output(
+        self,
+        agent: Agent,
+        prompt: str,
+        *,
+        stream_handler: StreamHandler | None = None,
+        text_stream: bool = False,
+        preview_formatter: PreviewFormatter | None = None,
+    ) -> Any:
+        if stream_handler is None:
+            result = await asyncio.wait_for(
+                agent.run(prompt),
+                timeout=settings.AI_AGENT_CALL_TIMEOUT,
+            )
+            return result.output
+
+        async def _execute() -> Any:
+            async with agent.run_stream(prompt) as result:
+                if text_stream:
+                    async for chunk in result.stream_text(delta=True):
+                        if chunk:
+                            await stream_handler(chunk)
+                else:
+                    format_preview = preview_formatter or self._string_preview
+                    last_preview: str | None = None
+                    async for output in result.stream_output():
+                        preview = format_preview(output)
+                        if preview and preview != last_preview:
+                            await stream_handler(preview)
+                            last_preview = preview
+                return await result.get_output()
+
+        return await asyncio.wait_for(
+            _execute(),
+            timeout=settings.AI_AGENT_CALL_TIMEOUT,
+        )
+
+    @staticmethod
+    def _value(data: Any, key: str, default: Any = None) -> Any:
+        if isinstance(data, dict):
+            return data.get(key, default)
+        return getattr(data, key, default)
+
+    @classmethod
+    def _string_preview(cls, value: Any) -> str | None:
+        text = str(value or "").strip()
+        return text or None
+
+    @classmethod
+    def _format_qc_preview(cls, value: Any) -> str | None:
+        score = cls._value(value, "score")
+        passed = cls._value(value, "passed")
+        issues = cls._value(value, "issues")
+        suggestions = cls._value(value, "suggestions")
+
+        lines: list[str] = []
+        if isinstance(score, int):
+            lines.append(f"Score: {score}")
+        if isinstance(passed, bool):
+            lines.append("Status: pass" if passed else "Status: review needed")
+        if isinstance(issues, list) and issues:
+            lines.append(f"Issues: {', '.join(str(issue) for issue in issues[:3])}")
+        if isinstance(suggestions, list) and suggestions:
+            lines.append(f"Suggestions: {', '.join(str(item) for item in suggestions[:2])}")
+
+        return "\n".join(lines) if lines else None
+
+    async def evaluate_asset(self, image_url: str, specification: dict[str, Any], stream_handler: StreamHandler | None = None) -> QCResult:
         prompt = f"""Evaluate this generated asset against its specification.
 
 Image URL: {image_url}
@@ -107,8 +179,12 @@ Return a QCResult with:
 - suggestions: List of actionable improvements"""
 
         try:
-            result = await self.asset_agent.run(prompt)
-            return result.output
+            return await self._run_streamed_output(
+                self.asset_agent,
+                prompt,
+                stream_handler=stream_handler,
+                preview_formatter=self._format_qc_preview,
+            )
         except ValidationError as e:
             for error in e.errors():
                 logger.error(
@@ -116,7 +192,7 @@ Return a QCResult with:
                     extra={
                         "field": ".".join(str(p) for p in error.get("loc", [])),
                         "error_type": error.get("type"),
-                        "message": error.get("msg"),
+                        "error_msg": error.get("msg"),
                         "received": repr(error.get("input"))[:500],
                     },
                 )
@@ -197,7 +273,7 @@ Respond with a JSON object containing:
         return await self.evaluate_asset(image_url, specification)
 
     async def evaluate_video_clip(
-        self, video_url: str, shot_definition: ShotDefinition
+        self, video_url: str, shot_definition: ShotDefinition, stream_handler: StreamHandler | None = None
     ) -> QCResult:
         prompt = f"""Evaluate this video clip against its shot definition.
 
@@ -229,8 +305,12 @@ Return a QCResult with:
 - suggestions: List of actionable improvements"""
 
         try:
-            result = await self.video_agent.run(prompt)
-            return result.output
+            return await self._run_streamed_output(
+                self.video_agent,
+                prompt,
+                stream_handler=stream_handler,
+                preview_formatter=self._format_qc_preview,
+            )
         except ValidationError as e:
             for error in e.errors():
                 logger.error(
@@ -238,7 +318,7 @@ Return a QCResult with:
                     extra={
                         "field": ".".join(str(p) for p in error.get("loc", [])),
                         "error_type": error.get("type"),
-                        "message": error.get("msg"),
+                        "error_msg": error.get("msg"),
                         "received": repr(error.get("input"))[:500],
                     },
                 )
@@ -250,7 +330,7 @@ Return a QCResult with:
             )
             raise
 
-    async def check_character_consistency(self, reference_url: str, generated_url: str) -> float:
+    async def check_character_consistency(self, reference_url: str, generated_url: str, stream_handler: StreamHandler | None = None) -> float:
         prompt = f"""Compare these two images for character consistency.
 
 Reference Image: {reference_url}
@@ -273,13 +353,18 @@ Return a similarity score between 0.0 and 1.0:
 Only return the numeric score."""
 
         try:
-            result = await self.consistency_agent.run(prompt)
+            raw_output = await self._run_streamed_output(
+                self.consistency_agent,
+                prompt,
+                stream_handler=stream_handler,
+                text_stream=True,
+            )
             try:
-                return float(str(result.output).strip())
+                return float(str(raw_output).strip())
             except (ValueError, TypeError) as e:
                 logger.warning(
                     "QC consistency score parse failed",
-                    extra={"output": str(result.output)[:100], "error": str(e)},
+                    extra={"output": str(raw_output)[:100], "error": str(e)},
                 )
                 return 0.0
         except ValidationError as e:
@@ -289,7 +374,7 @@ Only return the numeric score."""
                     extra={
                         "field": ".".join(str(p) for p in error.get("loc", [])),
                         "error_type": error.get("type"),
-                        "message": error.get("msg"),
+                        "error_msg": error.get("msg"),
                         "received": repr(error.get("input"))[:500],
                     },
                 )

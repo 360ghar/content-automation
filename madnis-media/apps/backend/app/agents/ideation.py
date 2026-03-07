@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from pydantic import ValidationError
@@ -16,6 +17,8 @@ from app.agents.schemas import (
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
+StreamHandler = Callable[[str], Awaitable[None]]
+PreviewFormatter = Callable[[Any], str | None]
 
 
 class IdeationAgent:
@@ -56,7 +59,108 @@ class IdeationAgent:
             retries=2,
         )
 
-    async def analyze_idea(self, idea: str) -> IdeaDocument:
+    async def _run_streamed_output(
+        self,
+        agent: Agent,
+        prompt: str,
+        *,
+        stream_handler: StreamHandler | None = None,
+        text_stream: bool = False,
+        preview_formatter: PreviewFormatter | None = None,
+    ) -> Any:
+        if stream_handler is None:
+            result = await asyncio.wait_for(
+                agent.run(prompt),
+                timeout=settings.AI_AGENT_CALL_TIMEOUT,
+            )
+            return result.output
+
+        async def _execute() -> Any:
+            async with agent.run_stream(prompt) as result:
+                if text_stream:
+                    async for chunk in result.stream_text(delta=True):
+                        if chunk:
+                            await stream_handler(chunk)
+                else:
+                    format_preview = preview_formatter or self._string_preview
+                    last_preview: str | None = None
+                    async for output in result.stream_output():
+                        preview = format_preview(output)
+                        if preview and preview != last_preview:
+                            await stream_handler(preview)
+                            last_preview = preview
+                return await result.get_output()
+
+        return await asyncio.wait_for(
+            _execute(),
+            timeout=settings.AI_AGENT_CALL_TIMEOUT,
+        )
+
+    @staticmethod
+    def _value(data: Any, key: str, default: Any = None) -> Any:
+        if isinstance(data, dict):
+            return data.get(key, default)
+        return getattr(data, key, default)
+
+    @classmethod
+    def _string_preview(cls, value: Any) -> str | None:
+        text = str(value or "").strip()
+        return text or None
+
+    @classmethod
+    def _format_idea_document_preview(cls, value: Any) -> str | None:
+        summary = str(
+            cls._value(value, "creative_summary") or cls._value(value, "raw_idea") or ""
+        ).strip()
+        if not summary:
+            return None
+
+        lines = [summary]
+        confidence = cls._value(value, "total_confidence")
+        if isinstance(confidence, (int, float)):
+            lines.append(f"Confidence: {float(confidence):.2f}")
+
+        dimension_scores = cls._value(value, "dimension_scores")
+        if isinstance(dimension_scores, dict):
+            weak_dims = [
+                str(dim) for dim, score in dimension_scores.items()
+                if isinstance(score, (int, float)) and score < settings.IDEATION_CONFIDENCE_THRESHOLD
+            ]
+            if weak_dims:
+                lines.append(f"Needs clarity: {', '.join(weak_dims[:4])}")
+
+        return "\n".join(lines)
+
+    @classmethod
+    def _format_questions_preview(cls, value: Any) -> str | None:
+        if not isinstance(value, list) or not value:
+            return "Generating clarification questions..."
+
+        lines: list[str] = []
+        for index, question in enumerate(value[:3], start=1):
+            question_text = str(cls._value(question, "question") or "").strip()
+            if question_text:
+                lines.append(f"{index}. {question_text}")
+
+        return "\n".join(lines) if lines else None
+
+    @classmethod
+    def _format_creative_brief_preview(cls, value: Any) -> str | None:
+        title = str(cls._value(value, "title") or "").strip()
+        logline = str(cls._value(value, "logline") or "").strip()
+
+        lines = [part for part in (title, logline) if part]
+        characters = cls._value(value, "main_characters")
+        if isinstance(characters, list) and characters:
+            lines.append(f"Characters: {len(characters)}")
+
+        target_duration = cls._value(value, "target_duration")
+        if isinstance(target_duration, (int, float)):
+            lines.append(f"Target duration: {int(target_duration)}s")
+
+        return "\n".join(lines) if lines else None
+
+    async def analyze_idea(self, idea: str, stream_handler: StreamHandler | None = None) -> IdeaDocument:
         logger.info("Starting idea analysis", extra={"idea_len": len(idea)})
         prompt = f"""Analyze this creative idea and provide an initial assessment.
 
@@ -77,11 +181,12 @@ infer it's animated (technical ~0.5), has a character (characters ~0.5), has a f
 Focus on identifying what's clear vs what needs clarification."""
 
         try:
-            result = await asyncio.wait_for(
-                self.agent.run(prompt),
-                timeout=settings.AI_AGENT_CALL_TIMEOUT,
+            idea_doc = await self._run_streamed_output(
+                self.agent,
+                prompt,
+                stream_handler=stream_handler,
+                preview_formatter=self._format_idea_document_preview,
             )
-            idea_doc = result.output
             logger.info(
                 "Idea analysis completed",
                 extra={"total_confidence": idea_doc.total_confidence},
@@ -100,7 +205,7 @@ Focus on identifying what's clear vs what needs clarification."""
                     extra={
                         "field": ".".join(str(p) for p in error.get("loc", [])),
                         "error_type": error.get("type"),
-                        "message": error.get("msg"),
+                        "error_msg": error.get("msg"),
                         "received": repr(error.get("input"))[:500],
                     },
                 )
@@ -113,7 +218,7 @@ Focus on identifying what's clear vs what needs clarification."""
             raise
 
     async def generate_questions(
-        self, idea_doc: IdeaDocument, max_questions: int = 5
+        self, idea_doc: IdeaDocument, max_questions: int = 5, stream_handler: StreamHandler | None = None,
     ) -> list[ClarificationQuestion]:
         threshold = settings.IDEATION_CONFIDENCE_THRESHOLD
         low_confidence_dims = [
@@ -148,11 +253,13 @@ For each question you MUST:
    family-friendly"). These help the user answer quickly by picking or getting inspired."""
 
         try:
-            result = await asyncio.wait_for(
-                self.question_agent.run(prompt),
-                timeout=settings.AI_AGENT_CALL_TIMEOUT,
+            questions = await self._run_streamed_output(
+                self.question_agent,
+                prompt,
+                stream_handler=stream_handler,
+                preview_formatter=self._format_questions_preview,
             )
-            questions = result.output[:max_questions]
+            questions = questions[:max_questions]
             logger.info(
                 "Clarification questions generated",
                 extra={"question_count": len(questions)},
@@ -171,7 +278,7 @@ For each question you MUST:
                     extra={
                         "field": ".".join(str(p) for p in error.get("loc", [])),
                         "error_type": error.get("type"),
-                        "message": error.get("msg"),
+                        "error_msg": error.get("msg"),
                         "received": repr(error.get("input"))[:500],
                     },
                 )
@@ -184,7 +291,7 @@ For each question you MUST:
             raise
 
     async def update_idea_document(
-        self, idea_doc: IdeaDocument, user_response: str
+        self, idea_doc: IdeaDocument, user_response: str, stream_handler: StreamHandler | None = None,
     ) -> IdeaDocument:
         logger.info(
             "Updating idea document with user response",
@@ -207,11 +314,12 @@ Create an updated IdeaDocument that:
 4. Recalculates total_confidence as the average"""
 
         try:
-            result = await asyncio.wait_for(
-                self.agent.run(prompt),
-                timeout=settings.AI_AGENT_CALL_TIMEOUT,
+            updated_doc = await self._run_streamed_output(
+                self.agent,
+                prompt,
+                stream_handler=stream_handler,
+                preview_formatter=self._format_idea_document_preview,
             )
-            updated_doc = result.output
             logger.info(
                 "Idea document updated",
                 extra={"total_confidence": updated_doc.total_confidence},
@@ -230,7 +338,7 @@ Create an updated IdeaDocument that:
                     extra={
                         "field": ".".join(str(p) for p in error.get("loc", [])),
                         "error_type": error.get("type"),
-                        "message": error.get("msg"),
+                        "error_msg": error.get("msg"),
                         "received": repr(error.get("input"))[:500],
                     },
                 )
@@ -248,7 +356,7 @@ Create an updated IdeaDocument that:
         gaps = {dim: score for dim, score in idea_doc.dimension_scores.items() if score < threshold}
         return passed, gaps
 
-    async def generate_creative_brief(self, idea_doc: IdeaDocument) -> CreativeBrief:
+    async def generate_creative_brief(self, idea_doc: IdeaDocument, stream_handler: StreamHandler | None = None) -> CreativeBrief:
         logger.info(
             "Generating creative brief",
             extra={"total_confidence": idea_doc.total_confidence},
@@ -275,11 +383,12 @@ Create a CreativeBrief with:
 Be specific and actionable - this brief will guide the entire production."""
 
         try:
-            result = await asyncio.wait_for(
-                self.brief_agent.run(prompt),
-                timeout=settings.AI_AGENT_CALL_TIMEOUT,
+            brief = await self._run_streamed_output(
+                self.brief_agent,
+                prompt,
+                stream_handler=stream_handler,
+                preview_formatter=self._format_creative_brief_preview,
             )
-            brief = result.output
             logger.info(
                 "Creative brief generated",
                 extra={"title": brief.title, "characters": len(brief.main_characters)},
@@ -298,7 +407,7 @@ Be specific and actionable - this brief will guide the entire production."""
                     extra={
                         "field": ".".join(str(p) for p in error.get("loc", [])),
                         "error_type": error.get("type"),
-                        "message": error.get("msg"),
+                        "error_msg": error.get("msg"),
                         "received": repr(error.get("input"))[:500],
                     },
                 )

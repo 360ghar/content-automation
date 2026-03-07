@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import suppress
 from typing import Any
 
 from fastapi import Depends, HTTPException, Request, status
@@ -8,7 +9,14 @@ from gotrue.errors import AuthApiError
 from supabase import Client, create_client
 
 from app.core.config import settings
-from app.core.exceptions import EmailNotConfirmedError
+from app.core.exceptions import (
+    AuthenticationError,
+    EmailNotConfirmedError,
+    InvalidCredentialsError,
+    InvalidTokenError,
+    ResetTokenExpiredError,
+    UserAlreadyExistsError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -63,22 +71,15 @@ class SupabaseClient:
             logger.debug("Fetching user from Supabase token")
             response = self.client.auth.get_user(token)
             if response is None:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Invalid token payload",
-                )
+                raise InvalidTokenError(message="Invalid token payload")
             if response.user is None:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Invalid token payload",
-                )
+                raise InvalidTokenError(message="Invalid token payload")
             return response.user.model_dump()
+        except InvalidTokenError:
+            raise
         except Exception as e:
             logger.warning("Supabase token validation failed", extra={"error": str(e)})
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail=f"Invalid token: {str(e)}",
-            )
+            raise InvalidTokenError()
 
     async def sign_in(self, email: str, password: str) -> dict[str, Any]:
         try:
@@ -87,10 +88,7 @@ class SupabaseClient:
                 {"email": email, "password": password}
             )
             if response.session is None or response.user is None:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Authentication failed: missing session",
-                )
+                raise InvalidCredentialsError()
             return {
                 "access_token": response.session.access_token,
                 "refresh_token": response.session.refresh_token,
@@ -106,16 +104,12 @@ class SupabaseClient:
             logger.warning(
                 "Supabase sign in failed: invalid credentials", extra={"email": email.lower()}
             )
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid credentials",
-            ) from e
+            raise InvalidCredentialsError() from e
+        except InvalidCredentialsError:
+            raise
         except Exception as e:
             logger.exception("Supabase sign in failed", extra={"email": email.lower()})
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail=f"Authentication failed: {str(e)}",
-            ) from e
+            raise AuthenticationError(message="Authentication failed") from e
 
     async def sign_up(self, email: str, password: str) -> dict[str, Any]:
         try:
@@ -134,23 +128,22 @@ class SupabaseClient:
                 logger.warning(
                     "Supabase sign up conflict: user exists", extra={"email": email.lower()}
                 )
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="User already exists",
-                ) from e
+                raise UserAlreadyExistsError() from e
             logger.warning(
                 "Supabase sign up failed with auth API error",
                 extra={"email": email.lower(), "error": str(e)},
             )
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Registration failed: {str(e)}",
+            raise AuthenticationError(
+                message="Registration failed",
+                error_code="AUTH_SIGNUP_FAILED",
             ) from e
+        except UserAlreadyExistsError:
+            raise
         except Exception as e:
             logger.exception("Supabase sign up failed", extra={"email": email.lower()})
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Registration failed: {str(e)}",
+            raise AuthenticationError(
+                message="Registration failed",
+                error_code="AUTH_SIGNUP_FAILED",
             ) from e
 
     async def resend_confirmation_email(self, email: str) -> dict[str, Any]:
@@ -174,30 +167,99 @@ class SupabaseClient:
 
     async def sign_out(self, token: str) -> None:
         try:
-            self.client.auth.admin.sign_out(token)
-        except Exception:
-            logger.debug("Supabase sign out ignored exception")
-            pass
+            logger.debug("Signing out Supabase session")
+            auth_client: Any = (
+                self.admin_client.auth if settings.SUPABASE_SERVICE_KEY else self.client.auth
+            )
+            auth_client.admin.sign_out(token, "global")
+        except Exception as e:
+            logger.warning("Supabase sign out failed", extra={"error": str(e)})
+            raise AuthenticationError(
+                message="Logout failed",
+                error_code="AUTH_LOGOUT_FAILED",
+            ) from e
+
+    async def send_password_reset_email(
+        self,
+        email: str,
+        redirect_to: str | None = None,
+    ) -> dict[str, Any]:
+        try:
+            logger.debug(
+                "Requesting Supabase password reset email",
+                extra={"email": email.lower(), "redirect_to": redirect_to},
+            )
+            options: dict[str, str] = {}
+            if redirect_to:
+                options["redirect_to"] = redirect_to
+            self.client.auth.reset_password_for_email(email, options)
+        except AuthApiError as e:
+            logger.warning(
+                "Supabase password reset request returned generic success",
+                extra={"email": email.lower(), "error": str(e)},
+            )
+        except Exception as e:
+            logger.warning(
+                "Supabase password reset request failed softly",
+                extra={"email": email.lower(), "error": str(e)},
+            )
+        return {"message": "Password reset email sent if account exists"}
+
+    async def reset_password(self, token: str, new_password: str) -> dict[str, Any]:
+        recovery_client = create_client(settings.SUPABASE_URL, settings.SUPABASE_KEY)
+        try:
+            auth_response = recovery_client.auth.verify_otp(
+                {
+                    "token_hash": token,
+                    "type": "recovery",
+                }
+            )
+        except AuthApiError as e:
+            logger.warning("Supabase password reset token rejected", extra={"error": str(e)})
+            raise ResetTokenExpiredError() from e
+        except Exception as e:
+            logger.exception("Supabase password reset verification failed")
+            raise AuthenticationError(
+                message="Password reset failed",
+                error_code="AUTH_PASSWORD_RESET_FAILED",
+            ) from e
+
+        if auth_response.session is None or auth_response.user is None:
+            raise ResetTokenExpiredError()
+
+        try:
+            user_response = recovery_client.auth.update_user({"password": new_password})
+        except AuthApiError as e:
+            logger.warning("Supabase password update rejected", extra={"error": str(e)})
+            raise AuthenticationError(
+                message="Password reset failed",
+                error_code="AUTH_PASSWORD_RESET_FAILED",
+            ) from e
+        except Exception as e:
+            logger.exception("Supabase password update failed")
+            raise AuthenticationError(
+                message="Password reset failed",
+                error_code="AUTH_PASSWORD_RESET_FAILED",
+            ) from e
+        finally:
+            with suppress(Exception):
+                recovery_client.auth.sign_out()
+
+        return user_response.user.model_dump()
 
     async def refresh_token(self, refresh_token: str) -> dict[str, Any]:
         try:
             logger.debug("Refreshing Supabase token")
             response = self.client.auth.refresh_session(refresh_token)
             if response.session is None:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Token refresh failed: missing session",
-                )
+                raise InvalidTokenError(message="Token refresh failed")
             return {
                 "access_token": response.session.access_token,
                 "refresh_token": response.session.refresh_token,
             }
         except Exception as e:
             logger.warning("Supabase token refresh failed", extra={"error": str(e)})
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail=f"Token refresh failed: {str(e)}",
-            )
+            raise InvalidTokenError(message="Token refresh failed") from e
 
     def storage(self, bucket: str | None = None) -> Any:
         """Get storage client with anon key (subject to RLS)."""
@@ -224,6 +286,14 @@ class SupabaseClient:
             self.admin_client.storage.from_(bucket).upload(
                 path, file_data, {"content-type": content_type}
             )
+            signed_payload = self.admin_client.storage.from_(bucket).create_signed_url(
+                path,
+                60 * 60 * 24 * 365,  # 1 year
+            )
+            if isinstance(signed_payload, dict):
+                signed_url = signed_payload.get("signedURL") or signed_payload.get("signed_url")
+                if isinstance(signed_url, str) and signed_url:
+                    return signed_url
             return self.admin_client.storage.from_(bucket).get_public_url(path)
         except Exception as e:
             logger.exception(

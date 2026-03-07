@@ -1,0 +1,107 @@
+2026-03-07 21:39:08,209 | INFO     | logger               | Session file logging enabled | session_log_path=/Users/sakshammittal/Documents/temp/content-generation/logs/20260307_213908_209426.log
+2026-03-07 21:39:08,210 | INFO     | main                 | Starting Madnis Media in development mode
+2026-03-07 21:39:08,210 | INFO     | main                 | Initializing application...
+2026-03-07 21:39:08,731 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=4a664410-3f30-4917-9bcd-573df288159e status=checkpoint
+2026-03-07 21:39:08,731 | INFO     | orchestrator         | Pipeline resume requested | project_id=4a664410-3f30-4917-9bcd-573df288159e
+2026-03-07 21:39:08,809 | INFO     | supabase             | Supabase client initialized
+2026-03-07 21:39:08,815 | INFO     | supabase             | Supabase admin client initialized
+2026-03-07 21:39:10,222 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1 status=running
+2026-03-07 21:39:10,223 | INFO     | orchestrator         | Pipeline resume requested | project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1
+2026-03-07 21:39:10,468 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=c9f37400-8350-430a-bc1f-634a0cfc509b status=running
+2026-03-07 21:39:10,470 | INFO     | orchestrator         | Pipeline resume requested | project_id=c9f37400-8350-430a-bc1f-634a0cfc509b
+2026-03-07 21:39:10,746 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=225445fb-638b-4bbb-830a-58ae5d6b907b status=checkpoint
+2026-03-07 21:39:10,746 | INFO     | orchestrator         | Pipeline resume requested | project_id=225445fb-638b-4bbb-830a-58ae5d6b907b
+2026-03-07 21:39:11,011 | INFO     | main                 | OPTIONS /auth/login -> 200 (0.27 ms)
+2026-03-07 21:39:11,018 | INFO     | auth                 | Login requested | email=saksham1991999@gmail.com
+2026-03-07 21:39:12,318 | INFO     | auth                 | Login successful | user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:12,319 | INFO     | main                 | POST /auth/login -> 200 (1305.69 ms)
+2026-03-07 21:39:12,347 | INFO     | main                 | OPTIONS /auth/me -> 200 (0.30 ms)
+2026-03-07 21:39:12,349 | INFO     | main                 | OPTIONS /auth/me -> 200 (0.78 ms)
+2026-03-07 21:39:12,350 | INFO     | main                 | OPTIONS /auth/me -> 200 (0.96 ms)
+2026-03-07 21:39:12,557 | INFO     | auth                 | Fetching current user profile | user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:12,843 | INFO     | main                 | GET /auth/me -> 200 (487.20 ms)
+2026-03-07 21:39:13,051 | INFO     | auth                 | Fetching current user profile | user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:13,257 | INFO     | main                 | GET /auth/me -> 200 (411.47 ms)
+2026-03-07 21:39:13,460 | INFO     | main                 | OPTIONS /projects -> 200 (0.20 ms)
+2026-03-07 21:39:13,460 | INFO     | main                 | OPTIONS /billing/usage -> 200 (0.40 ms)
+2026-03-07 21:39:13,460 | INFO     | auth                 | Fetching current user profile | user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:13,686 | INFO     | main                 | GET /auth/me -> 200 (427.64 ms)
+2026-03-07 21:39:14,086 | INFO     | projects             | Listing projects | user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:14,645 | INFO     | projects             | Projects listed | count=3 page=1 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:14,647 | INFO     | main                 | GET /projects -> 200 (959.61 ms)
+2026-03-07 21:39:14,649 | INFO     | billing              | Computing billing usage stats | user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:15,776 | INFO     | billing              | Computed usage stats | monthly_spend=0 projects_count=3 storage_used_bytes=0 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:15,778 | INFO     | main                 | GET /billing/usage -> 200 (2090.78 ms)
+2026-03-07 21:39:17,923 | INFO     | main                 | OPTIONS /projects/26412040-e7e8-4266-81ea-8af6fb9bd6d8 -> 200 (0.29 ms)
+2026-03-07 21:39:18,147 | INFO     | projects             | Deleting project | project_id=26412040-e7e8-4266-81ea-8af6fb9bd6d8 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:18,666 | INFO     | projects             | Project deleted | project_id=26412040-e7e8-4266-81ea-8af6fb9bd6d8 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:18,667 | INFO     | main                 | DELETE /projects/26412040-e7e8-4266-81ea-8af6fb9bd6d8 -> 204 (742.69 ms)
+2026-03-07 21:39:19,547 | INFO     | main                 | OPTIONS /projects/22f342ec-9ecd-47c4-8b82-8b8f355912ab -> 200 (0.45 ms)
+2026-03-07 21:39:19,808 | INFO     | projects             | Deleting project | project_id=22f342ec-9ecd-47c4-8b82-8b8f355912ab user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:20,345 | INFO     | projects             | Project deleted | project_id=22f342ec-9ecd-47c4-8b82-8b8f355912ab user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:20,346 | INFO     | main                 | DELETE /projects/22f342ec-9ecd-47c4-8b82-8b8f355912ab -> 204 (794.45 ms)
+2026-03-07 21:39:22,471 | INFO     | main                 | OPTIONS /projects/42c3ffca-7c37-4fcd-9bd1-1cf1a524779a -> 200 (0.22 ms)
+2026-03-07 21:39:22,664 | INFO     | projects             | Deleting project | project_id=42c3ffca-7c37-4fcd-9bd1-1cf1a524779a user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:23,096 | INFO     | projects             | Project deleted | project_id=42c3ffca-7c37-4fcd-9bd1-1cf1a524779a user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:23,098 | INFO     | main                 | DELETE /projects/42c3ffca-7c37-4fcd-9bd1-1cf1a524779a -> 204 (625.75 ms)
+2026-03-07 21:39:27,404 | INFO     | projects             | Creating project | project_name=Test user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:27,734 | INFO     | projects             | Project created | project_id=b4ea2e7d-8347-49cc-9843-7894c56c867f user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:27,735 | INFO     | main                 | POST /projects -> 201 (534.56 ms)
+2026-03-07 21:39:27,955 | INFO     | projects             | Listing projects | user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:28,475 | INFO     | projects             | Projects listed | count=1 page=1 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:28,478 | INFO     | main                 | OPTIONS /projects/b4ea2e7d-8347-49cc-9843-7894c56c867f -> 200 (524.06 ms)
+2026-03-07 21:39:28,482 | INFO     | main                 | GET /projects -> 200 (744.50 ms)
+2026-03-07 21:39:28,483 | INFO     | main                 | OPTIONS /projects/b4ea2e7d-8347-49cc-9843-7894c56c867f/pipeline/status -> 200 (528.40 ms)
+2026-03-07 21:39:28,487 | INFO     | ws                   | WebSocket connection requested | project_id=b4ea2e7d-8347-49cc-9843-7894c56c867f
+2026-03-07 21:39:28,951 | INFO     | ws                   | WebSocket authenticated | project_id=b4ea2e7d-8347-49cc-9843-7894c56c867f user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:28,952 | INFO     | websocket            | WebSocket connected for project b4ea2e7d-8347-49cc-9843-7894c56c867f
+2026-03-07 21:39:28,955 | INFO     | main                 | OPTIONS /projects/b4ea2e7d-8347-49cc-9843-7894c56c867f/assets -> 200 (478.20 ms)
+2026-03-07 21:39:28,957 | WARNING  | websocket            | Failed to send personal message: 
+2026-03-07 21:39:28,961 | INFO     | ws                   | WebSocket connection requested | project_id=b4ea2e7d-8347-49cc-9843-7894c56c867f
+2026-03-07 21:39:29,364 | INFO     | ws                   | WebSocket authenticated | project_id=b4ea2e7d-8347-49cc-9843-7894c56c867f user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:29,365 | INFO     | websocket            | WebSocket connected for project b4ea2e7d-8347-49cc-9843-7894c56c867f
+2026-03-07 21:39:29,367 | INFO     | ws                   | Client disconnected from project b4ea2e7d-8347-49cc-9843-7894c56c867f
+2026-03-07 21:39:29,368 | INFO     | websocket            | WebSocket disconnected from project b4ea2e7d-8347-49cc-9843-7894c56c867f
+2026-03-07 21:39:29,369 | INFO     | main                 | OPTIONS /projects/b4ea2e7d-8347-49cc-9843-7894c56c867f/messages -> 200 (415.29 ms)
+2026-03-07 21:39:30,236 | INFO     | projects             | Fetching project details | project_id=b4ea2e7d-8347-49cc-9843-7894c56c867f user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:30,438 | INFO     | pipeline             | Fetching pipeline status | project_id=b4ea2e7d-8347-49cc-9843-7894c56c867f user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:30,871 | INFO     | main                 | GET /projects/b4ea2e7d-8347-49cc-9843-7894c56c867f -> 200 (1503.78 ms)
+2026-03-07 21:39:30,873 | INFO     | main                 | GET /projects/b4ea2e7d-8347-49cc-9843-7894c56c867f/pipeline/status -> 200 (1500.70 ms)
+2026-03-07 21:39:30,875 | INFO     | assets               | Listing assets | project_id=b4ea2e7d-8347-49cc-9843-7894c56c867f user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:31,273 | INFO     | assets               | Assets listed | count=0 page=1 project_id=b4ea2e7d-8347-49cc-9843-7894c56c867f user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:31,278 | INFO     | main                 | GET /projects/b4ea2e7d-8347-49cc-9843-7894c56c867f/assets -> 200 (1905.77 ms)
+2026-03-07 21:39:31,280 | INFO     | chat                 | Fetching chat history | page=1 project_id=b4ea2e7d-8347-49cc-9843-7894c56c867f user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:31,918 | INFO     | chat                 | Chat history fetched | count=0 project_id=b4ea2e7d-8347-49cc-9843-7894c56c867f user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:31,921 | INFO     | main                 | GET /projects/b4ea2e7d-8347-49cc-9843-7894c56c867f/messages -> 200 (2537.07 ms)
+2026-03-07 21:39:49,797 | INFO     | main                 | OPTIONS /projects/b4ea2e7d-8347-49cc-9843-7894c56c867f/messages/stream -> 200 (0.91 ms)
+2026-03-07 21:39:50,401 | INFO     | chat                 | Streaming chat message request received | project_id=b4ea2e7d-8347-49cc-9843-7894c56c867f user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:50,631 | INFO     | chat                 | Stream message received for project b4ea2e7d-8347-49cc-9843-7894c56c867f (content_length=57) | user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:50,831 | INFO     | websocket            | Processing [b4ea2e7d-8347-49cc-9843-7894c56c867f]: Streaming chat message persisted {'user_id': 'f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22'} | user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:50,835 | INFO     | websocket            | Processing [b4ea2e7d-8347-49cc-9843-7894c56c867f]: User message received for ideation processing {'message_length': 57, 'has_existing_idea_document': False} | user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:50,866 | INFO     | ideation_chat_service | Ideation: analyzing initial idea for project b4ea2e7d-8347-49cc-9843-7894c56c867f | user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:50,867 | INFO     | websocket            | Processing [b4ea2e7d-8347-49cc-9843-7894c56c867f]: Analyzing initial idea {'project_id': 'b4ea2e7d-8347-49cc-9843-7894c56c867f'} | user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:39:50,868 | INFO     | ideation             | Starting idea analysis | idea_len=57 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:40:08,459 | INFO     | ideation             | Idea analysis completed | total_confidence=0.39 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:40:08,464 | INFO     | ideation_chat_service | Ideation: initial analysis complete for project b4ea2e7d-8347-49cc-9843-7894c56c867f | user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:40:08,464 | INFO     | ideation_chat_service | Ideation: confidence check for project b4ea2e7d-8347-49cc-9843-7894c56c867f — passed=False, total=0.39, gaps=['plot', 'characters', 'world', 'tone', 'audience', 'duration', 'technical'] | user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:40:09,067 | INFO     | ideation             | Generating clarification questions | low_confidence_dims=['plot', 'characters', 'world', 'tone', 'audience', 'duration', 'technical'] max_questions=5 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:40:45,881 | INFO     | ideation             | Clarification questions generated | question_count=5 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:40:46,278 | INFO     | websocket            | Processing [b4ea2e7d-8347-49cc-9843-7894c56c867f]: Clarification required before pipeline start {'total_confidence': 0.39, 'gap_dimensions': ['plot', 'characters', 'world', 'tone', 'audience', 'duration', 'technical'], 'questions': 5} | user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:40:46,279 | INFO     | chat                 | Stream message processing complete for project b4ea2e7d-8347-49cc-9843-7894c56c867f (result_type=clarification_required) | user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:40:46,280 | INFO     | main                 | POST /projects/b4ea2e7d-8347-49cc-9843-7894c56c867f/messages/stream -> 200 (56478.95 ms)
+2026-03-07 21:40:50,170 | INFO     | websocket            | Processing [b4ea2e7d-8347-49cc-9843-7894c56c867f]: Streaming assistant response persisted {'response_type': 'clarification_required'} | user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:40:50,187 | INFO     | chat                 | Streaming response completed | project_id=b4ea2e7d-8347-49cc-9843-7894c56c867f user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:43:30,249 | WARNING  | ws                   | Connection timeout for project b4ea2e7d-8347-49cc-9843-7894c56c867f
+2026-03-07 21:43:30,255 | INFO     | websocket            | WebSocket disconnected from project b4ea2e7d-8347-49cc-9843-7894c56c867f
+2026-03-07 21:43:34,258 | INFO     | ws                   | WebSocket connection requested | project_id=b4ea2e7d-8347-49cc-9843-7894c56c867f
+2026-03-07 21:43:35,284 | INFO     | ws                   | WebSocket authenticated | project_id=b4ea2e7d-8347-49cc-9843-7894c56c867f user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:43:35,285 | INFO     | websocket            | WebSocket connected for project b4ea2e7d-8347-49cc-9843-7894c56c867f
+2026-03-07 21:43:35,291 | INFO     | ws                   | Replayed 29 buffered events to new WebSocket for project b4ea2e7d-8347-49cc-9843-7894c56c867f
+2026-03-07 21:47:36,256 | WARNING  | ws                   | Connection timeout for project b4ea2e7d-8347-49cc-9843-7894c56c867f
+2026-03-07 21:47:36,261 | INFO     | websocket            | WebSocket disconnected from project b4ea2e7d-8347-49cc-9843-7894c56c867f
+2026-03-07 21:47:40,264 | INFO     | ws                   | WebSocket connection requested | project_id=b4ea2e7d-8347-49cc-9843-7894c56c867f
+2026-03-07 21:47:41,591 | INFO     | ws                   | WebSocket authenticated | project_id=b4ea2e7d-8347-49cc-9843-7894c56c867f user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 21:47:41,592 | INFO     | websocket            | WebSocket connected for project b4ea2e7d-8347-49cc-9843-7894c56c867f
+2026-03-07 21:55:09,268 | INFO     | ws                   | Client disconnected from project b4ea2e7d-8347-49cc-9843-7894c56c867f
+2026-03-07 21:55:09,271 | INFO     | websocket            | WebSocket disconnected from project b4ea2e7d-8347-49cc-9843-7894c56c867f
+2026-03-07 21:55:09,347 | INFO     | main                 | Shutting down application...

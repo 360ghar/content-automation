@@ -8,7 +8,7 @@ import { CurrentlyGenerating } from './CurrentlyGenerating'
 
 interface ShotsTabProps {
   shots: Shot[]
-  currentlyGenerating?: Shot | null
+  currentlyGenerating?: Shot | Shot[] | null
   generatingProgress?: number
   estimatedTimeRemaining?: number
   onShotClick?: (shot: Shot) => void
@@ -26,6 +26,11 @@ const ShotsTab: React.FC<ShotsTabProps> = ({
   className,
 }) => {
   const [selectedShots, setSelectedShots] = useState<Set<string>>(new Set())
+  const generatingShots = Array.isArray(currentlyGenerating)
+    ? currentlyGenerating
+    : currentlyGenerating
+      ? [currentlyGenerating]
+      : []
 
   const failedShots = shots.filter((s) => s.status === 'failed')
   const completeCount = shots.filter((s) => s.status === 'complete').length
@@ -65,12 +70,17 @@ const ShotsTab: React.FC<ShotsTabProps> = ({
         )}
       </div>
 
-      {currentlyGenerating && (
-        <CurrentlyGenerating
-          shot={currentlyGenerating}
-          progress={generatingProgress}
-          estimatedTimeRemaining={estimatedTimeRemaining}
-        />
+      {generatingShots.length > 0 && (
+        <div className="grid gap-3 lg:grid-cols-2">
+          {generatingShots.map((shot) => (
+            <CurrentlyGenerating
+              key={shot.id}
+              shot={shot}
+              progress={generatingProgress}
+              estimatedTimeRemaining={estimatedTimeRemaining}
+            />
+          ))}
+        </div>
       )}
 
       <Card className="p-4">

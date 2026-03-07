@@ -72,10 +72,18 @@ export default {
         },
         success: {
           50: '#D1FAE5',
+          100: '#A7F3D0',
+          200: '#6EE7B7',
+          300: '#34D399',
+          400: '#10B981',
+          500: '#10B981',
+          600: '#059669',
+          700: '#047857',
+          800: '#065F46',
+          900: '#064E3B',
           light: '#D1FAE5',
           DEFAULT: '#10B981',
           dark: '#047857',
-          500: '#10B981',
         },
         warning: {
           50: '#FEF3C7',
@@ -210,6 +218,7 @@ export default {
         'grain': 'grain 0.3s steps(1) infinite',
         'flare-sweep': 'flareSweep 8s ease-in-out infinite',
         'aperture-open': 'apertureOpen 1.5s cubic-bezier(0.4, 0, 0.2, 1) forwards',
+        'blink': 'blink 1s step-end infinite',
         'champagne-shimmer': 'champagneShimmer 3s linear infinite',
         'float-slow': 'floatSlow 8s ease-in-out infinite',
         'pulse-glow': 'pulseGlow 2s ease-in-out infinite',
@@ -261,6 +270,10 @@ export default {
         toastOut: {
           '0%': { transform: 'translateY(0)', opacity: '1' },
           '100%': { transform: 'translateY(100%)', opacity: '0' },
+        },
+        blink: {
+          '0%, 50%': { opacity: '1' },
+          '51%, 100%': { opacity: '0' },
         },
         // Cinematic keyframes
         grain: {

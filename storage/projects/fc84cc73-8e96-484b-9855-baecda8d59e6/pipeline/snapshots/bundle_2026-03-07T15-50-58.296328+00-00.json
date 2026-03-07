@@ -1,0 +1,57 @@
+{
+  "context": {
+    "audio_assets": {
+      "dialogue": [],
+      "music": [],
+      "sfx": []
+    },
+    "initial_idea": "Contract Project",
+    "pipeline_scope": {
+      "aspect_ratio": "16:9",
+      "frame_rate": 24,
+      "resolution": "1080p",
+      "skip_audio": false,
+      "target_duration": null,
+      "target_stage": "assembly"
+    },
+    "user_preferences": {
+      "aspect_ratio": "16:9",
+      "frame_rate": 24,
+      "skip_audio": false,
+      "target_resolution": "1080p",
+      "target_stage": "assembly"
+    },
+    "video_clips": []
+  },
+  "project_id": "fc84cc73-8e96-484b-9855-baecda8d59e6",
+  "reason": "pipeline_start",
+  "saved_at": "2026-03-07T15:50:58.296328+00:00",
+  "status": {
+    "active_phases": [],
+    "checkpoint_data": {},
+    "completed_at": null,
+    "completed_stages": [],
+    "current_phase": 0,
+    "current_stage": "scripts",
+    "error": null,
+    "last_cost_estimate": 0.0,
+    "last_time_estimate_seconds": 0,
+    "node_progress": {},
+    "overall_progress": 0.0,
+    "phase_progress": 0.0,
+    "phase_timestamps": {},
+    "retry_count": 0,
+    "retry_history": [],
+    "scope": {
+      "aspect_ratio": "16:9",
+      "frame_rate": 24,
+      "resolution": "1080p",
+      "skip_audio": false,
+      "target_duration": null,
+      "target_stage": "assembly"
+    },
+    "started_at": "2026-03-07T15:50:58.166124+00:00",
+    "status": "running"
+  },
+  "version": 1
+}

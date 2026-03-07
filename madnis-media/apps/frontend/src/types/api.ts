@@ -8,8 +8,9 @@ export interface ApiResponse<T = unknown> {
 export interface ApiError {
   code: string
   message: string
-  details?: Record<string, unknown>
+  details?: Record<string, unknown> | Array<Record<string, unknown>>
   statusCode: number
+  requestId?: string
 }
 
 export interface ApiMeta {

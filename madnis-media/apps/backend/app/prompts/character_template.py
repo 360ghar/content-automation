@@ -19,10 +19,10 @@ Usage:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:
-    from app.models.domain import CharacterDefinition, Costume, Demographics, FacialFeatures, HairDescription
+    from app.models.domain import CharacterDefinition, Costume
 
 
 class CharacterConsistencyTemplate:

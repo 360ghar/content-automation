@@ -6,7 +6,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from app.api.deps import CurrentUserId, Pagination
-from app.agents import CreativeBrief, IdeaDocument
 from app.db import (
     AssetRepository,
     ProjectRepository,
@@ -23,11 +22,23 @@ logger = logging.getLogger(__name__)
 
 class ProjectCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
     metadata: ProjectMetadata | None = None
+    # Pipeline configuration
+    aspect_ratio: str = Field(default="16:9", pattern=r"^(16:9|9:16|1:1|4:3)$")
+    resolution: str = Field(default="1080p", pattern=r"^(720p|1080p|4k)$")
+    frame_rate: int = Field(default=24, ge=24, le=60)
+    target_duration: float | None = Field(default=None, gt=0, le=600)
+    target_stage: str = Field(
+        default="assembly",
+        pattern=r"^(scripts|prompts|images|videos|audio|assembly)$",
+    )
+    skip_audio: bool = False
 
 
 class ProjectUpdate(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
     status: ProjectStatus | None = None
     metadata: ProjectMetadata | None = None
 
@@ -35,6 +46,7 @@ class ProjectUpdate(BaseModel):
 class ProjectResponse(BaseModel):
     id: UUID
     name: str
+    description: str | None = None
     status: ProjectStatus
     owner_id: UUID
     created_at: datetime
@@ -44,10 +56,9 @@ class ProjectResponse(BaseModel):
 class ProjectDetailResponse(BaseModel):
     id: UUID
     name: str
+    description: str | None = None
     status: ProjectStatus
     owner_id: UUID
-    creative_brief: CreativeBrief | None = None
-    idea_document: IdeaDocument | None = None
     master_script: MasterScript | None
     collaboration_enabled: bool = False
     collaborators: list[UUID] = Field(default_factory=list)
@@ -80,6 +91,7 @@ def _to_project_response(project: dict) -> ProjectResponse:
     return ProjectResponse(
         id=UUID(str(project["id"])),
         name=project["name"],
+        description=project.get("description"),
         status=ProjectStatus(project["status"]),
         owner_id=UUID(str(project["owner_id"])),
         created_at=project["created_at"],
@@ -96,29 +108,12 @@ def _to_project_detail_response(project: dict) -> ProjectDetailResponse:
         except Exception:
             master_script = None
 
-    creative_brief = None
-    creative_brief_data = project.get("creative_brief")
-    if isinstance(creative_brief_data, dict) and creative_brief_data:
-        try:
-            creative_brief = CreativeBrief(**creative_brief_data)
-        except Exception:
-            creative_brief = None
-
-    idea_document = None
-    idea_document_data = project.get("idea_document")
-    if isinstance(idea_document_data, dict) and idea_document_data:
-        try:
-            idea_document = IdeaDocument(**idea_document_data)
-        except Exception:
-            idea_document = None
-
     return ProjectDetailResponse(
         id=UUID(str(project["id"])),
         name=project["name"],
+        description=project.get("description"),
         status=ProjectStatus(project["status"]),
         owner_id=UUID(str(project["owner_id"])),
-        creative_brief=creative_brief,
-        idea_document=idea_document,
         master_script=master_script,
         created_at=project["created_at"],
         updated_at=project["updated_at"],
@@ -157,17 +152,23 @@ async def list_projects(
     project_repo: ProjectRepository = Depends(get_project_repository),
 ) -> ProjectListResponse:
     logger.info("Listing projects", extra={"user_id": str(current_user_id)})
+    status_filter = status.value if status else None
+    search_term = search.strip() if search and search.strip() else None
     user_projects = await project_repo.get_by_user(
         current_user_id,
-        status_filter=status.value if status else None,
+        status_filter=status_filter,
+        search=search_term,
         limit=pagination.page_size,
         offset=pagination.offset,
     )
-    if search:
-        logger.debug("Applying project search filter", extra={"search": search})
-        user_projects = [p for p in user_projects if search.lower() in p["name"].lower()]
+    total = await project_repo.count_by_user(
+        current_user_id,
+        status_filter=status_filter,
+        search=search_term,
+    )
+    if search_term:
+        logger.debug("Applying project search filter", extra={"search": search_term})
 
-    total = len(user_projects)
     pages = (total + pagination.page_size - 1) // pagination.page_size
 
     logger.info(
@@ -193,10 +194,23 @@ async def create_project(
         "Creating project",
         extra={"user_id": str(current_user_id), "project_name": request.name},
     )
+    # Build user_preferences from pipeline configuration fields
+    user_preferences = {
+        "aspect_ratio": request.aspect_ratio,
+        "target_resolution": request.resolution,
+        "frame_rate": request.frame_rate,
+        "target_stage": request.target_stage,
+        "skip_audio": request.skip_audio,
+    }
+    if request.target_duration is not None:
+        user_preferences["target_duration"] = request.target_duration
+
     project = await project_repo.create_project(
         user_id=current_user_id,
         name=request.name,
+        description=request.description,
         metadata=request.metadata.model_dump() if request.metadata else None,
+        user_preferences=user_preferences,
     )
     logger.info("Project created", extra={"project_id": str(project["id"])})
     return _to_project_response(project)
@@ -233,6 +247,7 @@ async def update_project(
     project = await project_repo.update_project(
         project_id=project_id,
         name=request.name,
+        description=request.description,
         status_value=request.status.value if request.status else None,
         metadata=request.metadata.model_dump() if request.metadata else None,
     )

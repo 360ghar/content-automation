@@ -1,0 +1,100 @@
+{
+  "context": {
+    "artifacts": [
+      {
+        "artifact_kind": "text",
+        "created_at": "2026-03-07T15:50:59.633114+00:00",
+        "id": "artifact:ideation:idea_refinement:analysis",
+        "metadata": {
+          "item_name": "Analyzing concept",
+          "item_type": "idea_refinement",
+          "prompt_text": "Contract Project",
+          "stream_text": "Contract Project"
+        },
+        "phase": "ideation",
+        "preview_text": "Contract Project",
+        "source_id": "analysis",
+        "source_type": "phase_item",
+        "status": "generating",
+        "thumbnail_url": null,
+        "title": "Analyzing concept",
+        "updated_at": "2026-03-07T15:50:59.633114+00:00",
+        "url": null
+      }
+    ],
+    "audio_assets": {
+      "dialogue": [],
+      "music": [],
+      "sfx": []
+    },
+    "initial_idea": "Contract Project",
+    "live_generations": [
+      {
+        "current_item": 0,
+        "item_id": "analysis",
+        "item_name": "Analyzing concept",
+        "item_type": "idea_refinement",
+        "key": "ideation:idea_refinement:analysis",
+        "phase": "ideation",
+        "progress": 0.0,
+        "prompt_text": "Contract Project",
+        "started_at": "2026-03-07T15:50:59.630554+00:00",
+        "status": "generating",
+        "stream_text": "Contract Project",
+        "total_items": 3,
+        "updated_at": "2026-03-07T15:50:59.630554+00:00"
+      }
+    ],
+    "pipeline_scope": {
+      "aspect_ratio": "16:9",
+      "frame_rate": 24,
+      "resolution": "1080p",
+      "skip_audio": false,
+      "target_duration": null,
+      "target_stage": "assembly"
+    },
+    "user_preferences": {
+      "aspect_ratio": "16:9",
+      "frame_rate": 24,
+      "skip_audio": false,
+      "target_resolution": "1080p",
+      "target_stage": "assembly"
+    },
+    "video_clips": []
+  },
+  "project_id": "fc84cc73-8e96-484b-9855-baecda8d59e6",
+  "reason": "artifact_update",
+  "saved_at": "2026-03-07T15:50:59.633121+00:00",
+  "status": {
+    "active_phases": [],
+    "checkpoint_data": {},
+    "completed_at": null,
+    "completed_stages": [],
+    "current_phase": 0,
+    "current_stage": "scripts",
+    "error": null,
+    "last_cost_estimate": 0.0,
+    "last_time_estimate_seconds": 0,
+    "node_progress": {},
+    "overall_progress": 0.0,
+    "phase_progress": 0.0,
+    "phase_timestamps": {
+      "ideation": {
+        "started_at": "2026-03-07T15:50:58.673737+00:00"
+      }
+    },
+    "retry_count": 0,
+    "retry_history": [],
+    "scope": {
+      "aspect_ratio": "16:9",
+      "frame_rate": 24,
+      "resolution": "1080p",
+      "skip_audio": false,
+      "target_duration": null,
+      "target_stage": "assembly"
+    },
+    "started_at": "2026-03-07T15:50:58.547015+00:00",
+    "status": "running"
+  },
+  "version": 1
+}

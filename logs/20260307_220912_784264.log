@@ -1,0 +1,16 @@
+2026-03-07 22:09:12,784 | INFO     | logger               | Session file logging enabled | session_log_path=/Users/sakshammittal/Documents/temp/content-generation/logs/20260307_220912_784264.log
+2026-03-07 22:09:12,784 | INFO     | main                 | Starting Madnis Media in development mode
+2026-03-07 22:09:12,785 | INFO     | main                 | Initializing application...
+2026-03-07 22:09:12,823 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=4a664410-3f30-4917-9bcd-573df288159e status=checkpoint
+2026-03-07 22:09:12,824 | INFO     | orchestrator         | Pipeline resume requested | project_id=4a664410-3f30-4917-9bcd-573df288159e
+2026-03-07 22:09:12,856 | INFO     | supabase             | Supabase client initialized
+2026-03-07 22:09:12,859 | INFO     | supabase             | Supabase admin client initialized
+2026-03-07 22:09:13,074 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1 status=running
+2026-03-07 22:09:13,075 | INFO     | orchestrator         | Pipeline resume requested | project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1
+2026-03-07 22:09:13,276 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=c9f37400-8350-430a-bc1f-634a0cfc509b status=running
+2026-03-07 22:09:13,277 | INFO     | orchestrator         | Pipeline resume requested | project_id=c9f37400-8350-430a-bc1f-634a0cfc509b
+2026-03-07 22:09:13,468 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=225445fb-638b-4bbb-830a-58ae5d6b907b status=checkpoint
+2026-03-07 22:09:13,469 | INFO     | orchestrator         | Pipeline resume requested | project_id=225445fb-638b-4bbb-830a-58ae5d6b907b
+2026-03-07 22:09:14,350 | INFO     | ws                   | WebSocket connection requested | project_id=e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 22:09:14,833 | INFO     | ws                   | WebSocket authenticated | project_id=e42639ae-40cb-4fef-80a1-a40d6f511837 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 22:09:14,835 | INFO     | websocket            | WebSocket connected for project e42639ae-40cb-4fef-80a1-a40d6f511837

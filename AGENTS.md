@@ -15,7 +15,7 @@ madnis-media/
 │   └── shared/            # Shared TypeScript types
 └── supabase/              # Database migrations (source of truth)
     └── migrations/
-        ├── 000_drop_and_recreate.sql  # Complete schema reset
+        ├── (manual) ../manual/000_drop_and_recreate.sql  # Complete schema reset
         ├── 001_initial_schema.sql     # Core tables
         ├── 002_billing_schema.sql     # Billing/subscriptions
         ├── 003_backend_persistence_alignment.sql  # Exports
@@ -78,8 +78,8 @@ supabase db push
 # Check migration status
 supabase migration list
 
-# Reset database (apply 000_drop_and_recreate.sql first)
-# In Supabase SQL Editor, run: \i supabase/migrations/000_drop_and_recreate.sql
+# Reset database (manual-only; not part of migration chain)
+# In Supabase SQL Editor, run: \i supabase/manual/000_drop_and_recreate.sql
 ```
 
 **Required Migrations (all 4):**

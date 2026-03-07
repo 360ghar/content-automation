@@ -6,12 +6,13 @@ from app.agents.schemas import (
     CreativeBrief,
     IdeaDocument,
 )
-from app.agents.script import ScriptAgent, ScriptGenerationState
+from app.agents.script import ScriptAgent, ScriptGenerationState, StreamHandler
 
 __all__ = [
     "IdeationAgent",
     "ScriptAgent",
     "ScriptGenerationState",
+    "StreamHandler",
     "QCAgent",
     "QCResult",
     "IdeaDocument",

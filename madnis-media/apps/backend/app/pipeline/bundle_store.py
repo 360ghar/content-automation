@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+import aiofiles
+
 from app.core.config import settings
 
 
@@ -76,6 +78,47 @@ class ProductionBundleStore:
         history.write_text(
             json.dumps(payload, default=str, ensure_ascii=False, sort_keys=True, indent=2)
         )
+        return latest
+
+    async def save_async(
+        self,
+        project_id: UUID,
+        *,
+        status: dict[str, Any],
+        context: dict[str, Any],
+        reason: str,
+    ) -> Path:
+        """Async version of save() using aiofiles for non-blocking I/O."""
+        saved_at = datetime.now(UTC).isoformat()
+        snapshot = BundleSnapshot(
+            project_id=str(project_id),
+            saved_at=saved_at,
+            status=status,
+            context=context,
+            reason=reason,
+        )
+        payload = {
+            "version": snapshot.version,
+            "project_id": snapshot.project_id,
+            "saved_at": snapshot.saved_at,
+            "reason": snapshot.reason,
+            "status": snapshot.status,
+            "context": snapshot.context,
+        }
+
+        text = json.dumps(payload, default=str, ensure_ascii=False, sort_keys=True, indent=2)
+
+        latest = self._latest_path(project_id)
+        async with aiofiles.open(latest, "w") as f:
+            await f.write(text)
+
+        history_dir = self._history_path(project_id)
+        history_dir.mkdir(parents=True, exist_ok=True)
+        safe_ts = saved_at.replace(":", "-")
+        history = history_dir / f"bundle_{safe_ts}.json"
+        async with aiofiles.open(history, "w") as f:
+            await f.write(text)
+
         return latest
 
     def load(self, project_id: UUID) -> dict[str, Any] | None:

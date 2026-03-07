@@ -4,6 +4,7 @@ import { Asset, AssetType } from './types'
 import { Card } from '../ui/Card'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
+import { Skeleton } from '../ui/Skeleton'
 
 interface AssetsTabProps {
   assets: Asset[]
@@ -59,14 +60,25 @@ const AssetsTab: React.FC<AssetsTabProps> = ({
                   className="p-2"
                 >
                   <div className="aspect-video rounded-lg overflow-hidden mb-2 bg-surface-100 dark:bg-surface-800">
-                    <img
-                      src={asset.thumbnail}
-                      alt={asset.name}
-                      className="w-full h-full object-cover"
-                    />
+                    {asset.thumbnail ? (
+                      <img
+                        src={asset.thumbnail}
+                        alt={asset.name}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="p-2">
+                        <Skeleton variant="rectangular" height={110} className="w-full" />
+                      </div>
+                    )}
                   </div>
                   <div className="px-1">
                     <p className="text-sm font-medium text-surface-700 dark:text-surface-300 truncate">{asset.name}</p>
+                    {(asset.streamText || asset.prompt) && (
+                      <p className="mt-1 line-clamp-3 text-xs text-surface-500 dark:text-surface-400">
+                        {asset.streamText || asset.prompt}
+                      </p>
+                    )}
                     <div className="flex items-center justify-between mt-1">
                       {asset.qcScore !== undefined && (
                         <Badge
@@ -90,30 +102,32 @@ const AssetsTab: React.FC<AssetsTabProps> = ({
                         {asset.status}
                       </Badge>
                     </div>
-                    <div className="flex gap-1 mt-2">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          onEdit?.(asset)
-                        }}
-                        className="flex-1 text-xs"
-                      >
-                        Edit
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          onRegenerate?.(asset)
-                        }}
-                        className="flex-1 text-xs"
-                      >
-                        Regen
-                      </Button>
-                    </div>
+                    {!asset.isPlaceholder && (
+                      <div className="flex gap-1 mt-2">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            onEdit?.(asset)
+                          }}
+                          className="flex-1 text-xs"
+                        >
+                          Edit
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            onRegenerate?.(asset)
+                          }}
+                          className="flex-1 text-xs"
+                        >
+                          Regen
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 </Card>
               ))}

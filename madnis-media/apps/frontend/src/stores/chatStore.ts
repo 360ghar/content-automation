@@ -22,6 +22,8 @@ interface ChatState {
 }
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:3000/api'
+let activeStreamController: AbortController | null = null
+let activeStreamToken = 0
 
 function getAuthToken(): string {
   const stored = localStorage.getItem('auth-storage')
@@ -64,6 +66,15 @@ export const useChatStore = create<ChatState>()(
       setError: (error) => set({ error }),
 
       sendMessage: async (content, projectId) => {
+        if (activeStreamController) {
+          activeStreamToken += 1
+          activeStreamController.abort()
+          activeStreamController = null
+        }
+        const streamToken = ++activeStreamToken
+        const controller = new AbortController()
+        activeStreamController = controller
+
         const userMessage: Message = {
           id: generateId(),
           role: 'user',
@@ -99,6 +110,7 @@ export const useChatStore = create<ChatState>()(
               Authorization: `Bearer ${getAuthToken()}`,
             },
             body: JSON.stringify({ content }),
+            signal: controller.signal,
           })
 
           if (!response.ok) {
@@ -117,6 +129,7 @@ export const useChatStore = create<ChatState>()(
           let pendingFlush = false
 
           const flushContent = () => {
+            if (streamToken !== activeStreamToken) return
             pendingFlush = false
             rafId = null
             set((state) => ({
@@ -135,41 +148,90 @@ export const useChatStore = create<ChatState>()(
             }
           }
 
+          const processPayload = (rawPayload: string) => {
+            if (rawPayload === '[DONE]') {
+              return true
+            }
+
+            const data = JSON.parse(rawPayload)
+
+            if (data.type === 'content' || typeof data.content === 'string') {
+              fullContent += data.content
+              scheduleFlush()
+            } else if (data.type === 'message' && data.message?.content) {
+              fullContent = data.message.content
+              scheduleFlush()
+            } else if (data.type === 'idea_document') {
+              set({ ideaDocument: data.document })
+            } else if (data.type === 'confidence_scores') {
+              set({ confidenceScores: data.scores })
+            } else if (data.type === 'done' || data.done === true) {
+              return true
+            } else if (data.type === 'error') {
+              throw new Error(data.message)
+            }
+            return false
+          }
+
           let streamDone = false
+          let buffer = ''
           for (; !streamDone;) {
             const { done, value } = await reader.read()
             if (done) break
 
-            const chunk = decoder.decode(value, { stream: true })
-            const lines = chunk.split('\n')
+            buffer += decoder.decode(value, { stream: true })
+            let boundary = buffer.indexOf('\n\n')
 
-            for (const line of lines) {
-              if (line.startsWith('data: ')) {
-                try {
-                  const raw = line.slice(6)
-                  if (raw === '[DONE]') {
-                    streamDone = true
-                    break
-                  }
-                  const data = JSON.parse(raw)
+            while (boundary >= 0) {
+              const eventChunk = buffer.slice(0, boundary)
+              buffer = buffer.slice(boundary + 2)
+              boundary = buffer.indexOf('\n\n')
 
-                  if (data.type === 'content' || typeof data.content === 'string') {
-                    fullContent += data.content
-                    scheduleFlush()
-                  } else if (data.type === 'message' && data.message?.content) {
-                    fullContent = data.message.content
-                  } else if (data.type === 'idea_document') {
-                    set({ ideaDocument: data.document })
-                  } else if (data.type === 'confidence_scores') {
-                    set({ confidenceScores: data.scores })
-                  } else if (data.type === 'done' || data.done === true) {
-                    streamDone = true
-                    break
-                  } else if (data.type === 'error') {
-                    throw new Error(data.message)
-                  }
-                } catch (e) {
-                  if (e instanceof SyntaxError) continue
+              if (!eventChunk.trim()) {
+                continue
+              }
+
+              const dataLines = eventChunk
+                .split('\n')
+                .filter((line) => line.startsWith('data:'))
+                .map((line) => line.slice(5).trimStart())
+
+              if (dataLines.length === 0) {
+                continue
+              }
+
+              const rawPayload = dataLines.join('\n')
+              try {
+                if (processPayload(rawPayload)) {
+                  streamDone = true
+                  break
+                }
+              } catch (e) {
+                if (e instanceof SyntaxError) {
+                  // Keep incomplete payload in buffer for the next network chunk.
+                  buffer = `${eventChunk}\n\n${buffer}`
+                  break
+                }
+                throw e
+              }
+            }
+          }
+
+          const finalChunk = decoder.decode()
+          if (!streamDone && finalChunk) {
+            buffer += finalChunk
+          }
+
+          if (!streamDone && buffer.trim()) {
+            const dataLines = buffer
+              .split('\n')
+              .filter((line) => line.startsWith('data:'))
+              .map((line) => line.slice(5).trimStart())
+            if (dataLines.length > 0) {
+              try {
+                streamDone = processPayload(dataLines.join('\n'))
+              } catch (e) {
+                if (!(e instanceof SyntaxError)) {
                   throw e
                 }
               }
@@ -178,6 +240,10 @@ export const useChatStore = create<ChatState>()(
 
           if (rafId !== null) {
             cancelAnimationFrame(rafId)
+          }
+
+          if (streamToken !== activeStreamToken) {
+            return
           }
 
           set((state) => ({
@@ -190,6 +256,15 @@ export const useChatStore = create<ChatState>()(
             isStreaming: false,
           }))
         } catch (error) {
+          if (error instanceof DOMException && error.name === 'AbortError') {
+            if (streamToken === activeStreamToken) {
+              set({ isLoading: false, isStreaming: false })
+            }
+            return
+          }
+          if (streamToken !== activeStreamToken) {
+            return
+          }
           set((state) => ({
             messages: state.messages.map((msg) =>
               msg.id === assistantMessageId
@@ -201,15 +276,28 @@ export const useChatStore = create<ChatState>()(
             isStreaming: false,
           }))
           throw error
+        } finally {
+          if (streamToken === activeStreamToken) {
+            activeStreamController = null
+          }
         }
       },
 
-      clearMessages: () => set({ 
-        messages: [], 
-        ideaDocument: null, 
-        confidenceScores: null,
-        error: null,
-      }),
+      clearMessages: () => {
+        activeStreamToken += 1
+        if (activeStreamController) {
+          activeStreamController.abort()
+          activeStreamController = null
+        }
+        set({
+          messages: [],
+          ideaDocument: null,
+          confidenceScores: null,
+          error: null,
+          isLoading: false,
+          isStreaming: false,
+        })
+      },
       setIdeaDocument: (ideaDocument) => set({ ideaDocument }),
       setConfidenceScores: (confidenceScores) => set({ confidenceScores }),
     }),

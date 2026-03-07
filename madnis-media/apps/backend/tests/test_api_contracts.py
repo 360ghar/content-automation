@@ -9,6 +9,7 @@ from fastapi import HTTPException, status
 from fastapi.testclient import TestClient
 
 from app.api.routes import access, ws
+from app.api.routes import assets as asset_routes
 from app.db import (
     get_activity_log_repository,
     get_asset_repository,
@@ -26,6 +27,9 @@ class FakeSupabase:
     def __init__(self) -> None:
         self.users: dict[str, dict] = {}
         self.tokens: dict[str, dict] = {}
+        self.password_reset_requests: list[dict[str, str | None]] = []
+        self.password_reset_tokens: dict[str, str] = {}
+        self.signed_out_tokens: list[str] = []
 
     async def sign_up(self, email: str, password: str) -> dict:
         if email in self.users:
@@ -40,7 +44,10 @@ class FakeSupabase:
     async def sign_in(self, email: str, password: str) -> dict:
         user = self.users.get(email)
         if user is None or user["password"] != password:
-            raise Exception("invalid credentials")
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid credentials",
+            )
         access = f"access-{uuid4()}"
         refresh = f"refresh-{uuid4()}"
         self.tokens[access] = {"id": user["id"], "email": user["email"]}
@@ -59,8 +66,40 @@ class FakeSupabase:
     async def get_user(self, token: str) -> dict:
         user = self.tokens.get(token)
         if user is None:
-            raise Exception("invalid token")
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid token",
+            )
         return user
+
+    async def sign_out(self, token: str) -> None:
+        self.signed_out_tokens.append(token)
+        self.tokens.pop(token, None)
+
+    async def send_password_reset_email(
+        self,
+        email: str,
+        redirect_to: str | None = None,
+    ) -> dict[str, str]:
+        self.password_reset_requests.append(
+            {
+                "email": email,
+                "redirect_to": redirect_to,
+            }
+        )
+        if email in self.users:
+            token = f"reset-{uuid4()}"
+            self.password_reset_tokens[token] = email
+        return {"message": "Password reset email sent if account exists"}
+
+    async def reset_password(self, token: str, new_password: str) -> None:
+        email = self.password_reset_tokens.pop(token, None)
+        if email is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or expired reset token",
+            )
+        self.users[email]["password"] = new_password
 
 
 class FakeUserRepository:
@@ -110,8 +149,17 @@ class FakeUserRepository:
 class FakeProjectRepository:
     def __init__(self) -> None:
         self.rows: dict[str, dict] = {}
+        self.get_by_user_calls: list[dict[str, str | int | None]] = []
+        self.count_by_user_calls: list[dict[str, str | None]] = []
 
-    async def create_project(self, user_id: UUID, name: str, metadata: dict | None = None) -> dict:
+    async def create_project(
+        self,
+        user_id: UUID,
+        name: str,
+        description: str | None = None,
+        metadata: dict | None = None,
+        user_preferences: dict | None = None,
+    ) -> dict:
         now = datetime.now(UTC)
         project_id = str(uuid4())
         row = {
@@ -119,10 +167,12 @@ class FakeProjectRepository:
             "owner_id": str(user_id),
             "user_id": str(user_id),
             "name": name,
+            "description": description,
             "title": name,
             "status": "draft",
             "master_script": metadata or {},
             "pipeline_status": {},
+            "user_preferences": user_preferences or {},
             "created_at": now,
             "updated_at": now,
         }
@@ -133,13 +183,47 @@ class FakeProjectRepository:
         self,
         user_id: UUID,
         status_filter: str | None = None,
+        search: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[dict]:
+        self.get_by_user_calls.append(
+            {
+                "user_id": str(user_id),
+                "status_filter": status_filter,
+                "search": search,
+                "limit": limit,
+                "offset": offset,
+            }
+        )
         rows = [r for r in self.rows.values() if r["owner_id"] == str(user_id)]
         if status_filter:
             rows = [r for r in rows if r["status"] == status_filter]
+        if search:
+            lowered = search.lower()
+            rows = [r for r in rows if lowered in r["name"].lower()]
         return rows[offset : offset + limit]
+
+    async def count_by_user(
+        self,
+        user_id: UUID,
+        status_filter: str | None = None,
+        search: str | None = None,
+    ) -> int:
+        self.count_by_user_calls.append(
+            {
+                "user_id": str(user_id),
+                "status_filter": status_filter,
+                "search": search,
+            }
+        )
+        rows = [r for r in self.rows.values() if r["owner_id"] == str(user_id)]
+        if status_filter:
+            rows = [r for r in rows if r["status"] == status_filter]
+        if search:
+            lowered = search.lower()
+            rows = [r for r in rows if lowered in r["name"].lower()]
+        return len(rows)
 
     async def get_by_id(self, project_id: UUID) -> dict | None:
         return self.rows.get(str(project_id))
@@ -151,6 +235,7 @@ class FakeProjectRepository:
         self,
         project_id: UUID,
         name: str | None = None,
+        description: str | None = None,
         status_value: str | None = None,
         metadata: dict | None = None,
     ) -> dict:
@@ -158,6 +243,8 @@ class FakeProjectRepository:
         if name is not None:
             row["name"] = name
             row["title"] = name
+        if description is not None:
+            row["description"] = description
         if status_value is not None:
             row["status"] = status_value
         if metadata is not None:
@@ -171,15 +258,6 @@ class FakeProjectRepository:
         row["updated_at"] = datetime.now(UTC)
         return row
 
-    async def save_idea_document(self, project_id: UUID, idea_doc: dict) -> dict:
-        return await self.update(project_id, {"idea_document": idea_doc})
-
-    async def save_creative_brief(self, project_id: UUID, brief: dict) -> dict:
-        return await self.update(project_id, {"creative_brief": brief})
-
-    async def save_master_script(self, project_id: UUID, script: dict) -> dict:
-        return await self.update(project_id, {"master_script": script})
-
     async def delete(self, project_id: UUID) -> bool:
         return self.rows.pop(str(project_id), None) is not None
 
@@ -191,6 +269,9 @@ class FakeChatRepository:
     async def get_messages(self, project_id: UUID, limit: int = 50, offset: int = 0) -> list[dict]:
         rows = [m for m in self.rows if m["project_id"] == str(project_id)]
         return rows[offset : offset + limit]
+
+    async def count_by_project(self, project_id: UUID) -> int:
+        return len([m for m in self.rows if m["project_id"] == str(project_id)])
 
     async def add_message(
         self, project_id: UUID, role: str, content: str, metadata: dict | None = None
@@ -331,6 +412,8 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient, None, None]
     app.dependency_overrides[get_shot_repository] = lambda: fake_shots
     app.dependency_overrides[get_export_repository] = lambda: fake_exports
     app.dependency_overrides[get_activity_log_repository] = lambda: fake_activity
+    app.state.fake_supabase = fake_supabase
+    app.state.fake_projects = fake_projects
 
     monkeypatch.setattr(ws, "get_supabase", lambda: fake_supabase)
     monkeypatch.setattr(access, "get_project_repository", lambda: fake_projects)
@@ -339,6 +422,8 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient, None, None]
         yield test_client
 
     app.dependency_overrides.clear()
+    del app.state.fake_supabase
+    del app.state.fake_projects
 
 
 def _signup_and_token(client: TestClient, email: str) -> str:
@@ -430,7 +515,158 @@ def test_auth_signup_existing_user_returns_conflict(client: TestClient) -> None:
         },
     )
     assert duplicate.status_code == 409, duplicate.text
-    assert duplicate.json()["detail"] == "User already exists"
+    payload = duplicate.json()
+    assert payload["code"] == "AUTH_USER_ALREADY_EXISTS"
+    assert payload["message"] == "User already exists"
+    assert payload["statusCode"] == 409
+    assert payload["requestId"]
+
+
+def test_auth_logout_revokes_current_bearer_token(client: TestClient) -> None:
+    token = _signup_and_token(client, "logout@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    response = client.post("/auth/logout", headers=headers)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["message"] == "Successfully logged out"
+    assert token in client.app.state.fake_supabase.signed_out_tokens
+
+    me = client.get("/auth/me", headers=headers)
+    assert me.status_code == 401, me.text
+
+
+def test_forgot_password_uses_supabase_and_frontend_reset_redirect(client: TestClient) -> None:
+    _signup_and_token(client, "forgot@example.com")
+
+    response = client.post(
+        "/auth/forgot-password",
+        json={"email": "forgot@example.com"},
+        headers={"Origin": "http://localhost:5173"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["message"] == "Password reset email sent if account exists"
+    assert client.app.state.fake_supabase.password_reset_requests == [
+        {
+            "email": "forgot@example.com",
+            "redirect_to": "http://localhost:5173/reset-password",
+        }
+    ]
+
+
+def test_reset_password_updates_credentials_for_valid_token(client: TestClient) -> None:
+    email = "recover@example.com"
+    _signup_and_token(client, email)
+
+    forgot = client.post("/auth/forgot-password", json={"email": email})
+    assert forgot.status_code == 200, forgot.text
+
+    fake_supabase = client.app.state.fake_supabase
+    token = next(iter(fake_supabase.password_reset_tokens))
+
+    reset = client.post(
+        "/auth/reset-password",
+        json={"token": token, "new_password": "NewPassword123!"},
+    )
+    assert reset.status_code == 200, reset.text
+
+    old_login = client.post(
+        "/auth/login",
+        json={"email": email, "password": "password123"},
+    )
+    assert old_login.status_code == 401, old_login.text
+
+    new_login = client.post(
+        "/auth/login",
+        json={"email": email, "password": "NewPassword123!"},
+    )
+    assert new_login.status_code == 200, new_login.text
+
+
+def test_reset_password_rejects_invalid_token(client: TestClient) -> None:
+    response = client.post(
+        "/auth/reset-password",
+        json={"token": "invalid-token", "new_password": "NewPassword123!"},
+    )
+
+    assert response.status_code == 400, response.text
+    payload = response.json()
+    assert payload["code"] == "AUTH_RESET_TOKEN_EXPIRED"
+    assert payload["message"] == "Invalid or expired reset token"
+    assert payload["statusCode"] == 400
+    assert payload["requestId"]
+
+
+def test_invalid_token_payload_returns_401(client: TestClient) -> None:
+    client.app.state.fake_supabase.tokens["broken-token"] = {
+        "id": "not-a-uuid",
+        "email": "broken@example.com",
+    }
+
+    response = client.get(
+        "/auth/me",
+        headers={"Authorization": "Bearer broken-token"},
+    )
+
+    assert response.status_code == 401, response.text
+    payload = response.json()
+    assert payload["code"] == "AUTH_INVALID_TOKEN"
+    assert payload["message"] == "Invalid token payload"
+    assert payload["statusCode"] == 401
+    assert payload["requestId"]
+
+
+def test_auth_login_invalid_credentials_returns_normalized_error(client: TestClient) -> None:
+    _signup_and_token(client, "bad-password@example.com")
+
+    response = client.post(
+        "/auth/login",
+        json={"email": "bad-password@example.com", "password": "wrong-password"},
+    )
+
+    assert response.status_code == 401, response.text
+    payload = response.json()
+    assert payload["code"] == "AUTH_INVALID_CREDENTIALS"
+    assert payload["message"] == "Incorrect email or password"
+    assert payload["statusCode"] == 401
+    assert payload["requestId"]
+
+
+def test_http_exception_responses_include_normalized_error_contract(client: TestClient) -> None:
+    response = client.get(
+        "/projects/not-a-uuid",
+        headers={"Authorization": "Bearer missing-token"},
+    )
+
+    assert response.status_code == 401, response.text
+    payload = response.json()
+    assert payload["code"] == "AUTH_INVALID_TOKEN"
+    assert payload["message"] == "Invalid token"
+    assert payload["statusCode"] == 401
+    assert payload["requestId"]
+
+
+def test_project_search_delegates_to_repository_pagination(client: TestClient) -> None:
+    token = _signup_and_token(client, "search@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    project_names = ["Alpha Launch", "Beta Launch", "Alpha Retrospective"]
+    for name in project_names:
+        created = client.post("/projects", json={"name": name}, headers=headers)
+        assert created.status_code == 201, created.text
+
+    response = client.get(
+        "/projects",
+        params={"search": "alpha", "page": 2, "page_size": 1},
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["total"] == 2
+    assert [item["name"] for item in payload["items"]] == ["Alpha Retrospective"]
+    assert client.app.state.fake_projects.get_by_user_calls[-1]["search"] == "alpha"
+    assert client.app.state.fake_projects.count_by_user_calls[-1]["search"] == "alpha"
 
 
 def test_chat_stream_alias_accepts_message_payload(client: TestClient) -> None:
@@ -463,106 +699,6 @@ def test_pipeline_endpoints_use_real_status_payload(client: TestClient) -> None:
     assert "phases" in payload
 
 
-def test_project_detail_includes_saved_brief_and_idea_document(client: TestClient) -> None:
-    token = _signup_and_token(client, "brief-detail@example.com")
-    project_id = _create_project(client, token, "Character Review")
-    headers = {"Authorization": f"Bearer {token}"}
-
-    repo = app.dependency_overrides[get_project_repository]()
-    repo.rows[project_id]["creative_brief"] = {
-        "title": "Character Review",
-        "logline": "A courier outruns a collapsing city.",
-        "main_characters": [
-            {
-                "character_id": "maya",
-                "name": "Maya",
-                "role": "protagonist",
-                "description": "A determined bike courier with impossible timing.",
-            }
-        ],
-        "setting": "A vertical megacity at dusk",
-        "three_act_structure": "Act 1 setup, Act 2 chase, Act 3 escape",
-        "visual_tone": "Neon kinetic thriller",
-        "target_duration": 60,
-        "technical_specs": {"aspect_ratio": "16:9", "resolution": "1080p"},
-    }
-    repo.rows[project_id]["idea_document"] = {
-        "raw_idea": "A courier outruns a collapsing city.",
-        "clarifications": [],
-        "creative_summary": "A neon chase through a collapsing skyline.",
-        "dimension_scores": {
-            "plot": 0.8,
-            "characters": 0.9,
-            "world": 0.7,
-            "tone": 0.8,
-            "audience": 0.7,
-            "duration": 0.8,
-            "technical": 0.7,
-        },
-        "total_confidence": 0.8,
-    }
-
-    response = client.get(f"/projects/{project_id}", headers=headers)
-
-    assert response.status_code == 200, response.text
-    payload = response.json()
-    assert payload["creative_brief"]["main_characters"][0]["name"] == "Maya"
-    assert payload["idea_document"]["raw_idea"] == "A courier outruns a collapsing city."
-
-
-def test_pipeline_status_includes_checkpoint_context_payload(client: TestClient) -> None:
-    token = _signup_and_token(client, "checkpoint-payload@example.com")
-    project_id = _create_project(client, token, "Checkpoint Payload")
-    headers = {"Authorization": f"Bearer {token}"}
-
-    repo = app.dependency_overrides[get_project_repository]()
-    repo.rows[project_id]["pipeline_status"] = {
-        "current_phase": "ideation",
-        "phase_progress": 1.0,
-        "overall_progress": 0.25,
-        "status": "checkpoint",
-        "error": None,
-        "checkpoint_data": {
-            "phase": "ideation",
-            "context": {
-                "creative_brief": {
-                    "title": "Checkpoint Payload",
-                    "logline": "A rookie pilot navigates a storm front.",
-                    "main_characters": [
-                        {
-                            "character_id": "nova",
-                            "name": "Nova",
-                            "role": "protagonist",
-                            "description": "A fearless rookie pilot.",
-                        }
-                    ],
-                    "setting": "Storm belt above the ocean",
-                    "three_act_structure": "Launch, crisis, recovery",
-                    "visual_tone": "Aerial spectacle",
-                    "target_duration": 45,
-                    "technical_specs": {"aspect_ratio": "16:9"},
-                }
-            },
-            "result_data": {},
-            "error": None,
-        },
-        "retry_count": 0,
-        "retry_history": [],
-        "phase_timestamps": {},
-        "last_cost_estimate": 0.0,
-        "last_time_estimate_seconds": 0,
-        "started_at": datetime.now(UTC).isoformat(),
-        "completed_at": None,
-    }
-
-    response = client.get(f"/projects/{project_id}/pipeline/status", headers=headers)
-
-    assert response.status_code == 200, response.text
-    payload = response.json()
-    assert payload["checkpoint_required"] == "ideation"
-    assert payload["checkpoint_data"]["context"]["creative_brief"]["main_characters"][0]["name"] == "Nova"
-
-
 def test_websocket_requires_auth_and_project_ownership(client: TestClient) -> None:
     owner_token = _signup_and_token(client, "ws-owner@example.com")
     other_token = _signup_and_token(client, "ws-other@example.com")
@@ -593,3 +729,111 @@ def test_websocket_immediate_disconnect_can_reconnect(client: TestClient) -> Non
         payload = socket.receive_json()
         assert payload["type"] == "connection_ack"
         assert payload["project_id"] == project_id
+
+
+def test_regenerate_asset_invalid_type_returns_validation_error(client: TestClient) -> None:
+    token = _signup_and_token(client, "generation-invalid@example.com")
+    project_id = _create_project(client, token, "Generation Invalid")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    response = client.post(
+        f"/generation/regenerate-asset/{project_id}",
+        params={"asset_type": "invalid_type"},
+        headers=headers,
+        json={"name": "bad"},
+    )
+
+    assert response.status_code == 400, response.text
+
+
+def test_project_asset_upload_rejects_unsupported_content_type(
+    client: TestClient,
+) -> None:
+    token = _signup_and_token(client, "upload-type@example.com")
+    project_id = _create_project(client, token, "Upload Type")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    response = client.post(
+        f"/projects/{project_id}/assets/upload",
+        headers=headers,
+        data={"type": "image"},
+        files={"file": ("payload.exe", b"boom", "application/x-msdownload")},
+    )
+
+    assert response.status_code == 400, response.text
+    body = response.json()
+    error_msg = body.get("detail") or body.get("message") or ""
+    assert "Unsupported file content type" in error_msg
+
+
+def test_project_asset_upload_rejects_files_over_limit(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = _signup_and_token(client, "upload-size@example.com")
+    project_id = _create_project(client, token, "Upload Size")
+    headers = {"Authorization": f"Bearer {token}"}
+    monkeypatch.setattr(asset_routes, "MAX_UPLOAD_BYTES", 8)
+
+    response = client.post(
+        f"/projects/{project_id}/assets/upload",
+        headers=headers,
+        data={"type": "image"},
+        files={"file": ("frame.png", b"0123456789", "image/png")},
+    )
+
+    assert response.status_code == 413, response.text
+    body = response.json()
+    error_msg = body.get("detail") or body.get("message") or ""
+    assert "exceeds" in error_msg.lower() or "limit" in error_msg.lower()
+
+
+def test_checkpoint_regenerate_rejects_cross_project_asset_ids(client: TestClient) -> None:
+    token = _signup_and_token(client, "cross-project-regen@example.com")
+    project_a = _create_project(client, token, "Project A")
+    project_b = _create_project(client, token, "Project B")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    created = client.post(
+        f"/projects/{project_b}/assets/upload",
+        headers=headers,
+        data={"type": "style_frame"},
+        files={"file": ("seed.png", b"seed-bytes", "image/png")},
+    )
+    assert created.status_code == 200, created.text
+    foreign_asset_id = created.json()["asset"]["id"]
+
+    regenerate = client.post(
+        f"/projects/{project_a}/pipeline/assets/regenerate",
+        headers=headers,
+        json={"asset_ids": [foreign_asset_id], "feedback": "retry"},
+    )
+    assert regenerate.status_code == 404, regenerate.text
+    body = regenerate.json()
+    error_msg = body.get("detail") or body.get("message") or ""
+    assert "not found" in error_msg.lower() or "no matching" in error_msg.lower()
+
+
+def test_asset_details_endpoint_enforces_project_scope(client: TestClient) -> None:
+    token = _signup_and_token(client, "asset-details-scope@example.com")
+    project_a = _create_project(client, token, "Scope A")
+    project_b = _create_project(client, token, "Scope B")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    created = client.post(
+        f"/projects/{project_b}/assets/upload",
+        headers=headers,
+        data={"type": "style_frame"},
+        files={"file": ("seed.png", b"seed-bytes", "image/png")},
+    )
+    assert created.status_code == 200, created.text
+    foreign_asset_id = created.json()["asset"]["id"]
+
+    response = client.get(
+        f"/projects/{project_a}/assets/{foreign_asset_id}/details",
+        headers=headers,
+    )
+    assert response.status_code == 404, response.text
+    body = response.json()
+    error_msg = body.get("detail") or body.get("message") or ""
+    assert "not found" in error_msg.lower()

@@ -1,17 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { Card } from '../components/ui/Card'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
+import { Spinner } from '../components/ui/Spinner'
 import { Tabs, TabsContent } from '../components/ui/Tabs'
 import { Layout } from '../components/layout/Layout'
-import { useProjectStore } from '../stores/projectStore'
+import { useProject, useDashboardData, useShots, useAssets, usePrompts, usePipelineRealtime } from '../hooks'
+import { pipelineKeys } from '../hooks/usePipeline'
 import { websocketService } from '../services/websocketService'
-import { pipelineService, type PromptContract } from '../services/pipelineService'
+import { pipelineService, type LiveGenerationContract, type PromptContract } from '../services/pipelineService'
 import { shotService } from '../services/shotService'
 import { assetService } from '../services/assetService'
 import { exportService } from '../services/exportService'
-import { Download } from 'lucide-react'
+import { Download, FileSearch } from 'lucide-react'
 import {
   ActionButtons,
   ActivityEvent,
@@ -39,9 +42,13 @@ import {
   type Script,
 } from '../components/checkpoints'
 import type { Asset as CheckpointAsset } from '../components/assets/AssetCard'
-import { extractCreativeBriefSource, normalizeCreativeBrief } from '../lib/creativeBrief'
-import type { CheckpointData } from '../types'
-import { PipelinePhase } from '@madnis-media/shared'
+import { PipelinePhase, PipelineStatus } from '@madnis-media/shared'
+import type { CharacterDefinition } from '../types'
+import { toast } from '../stores/uiStore'
+import {
+  getPipelinePhaseBadgeLabel,
+  getPipelinePrimaryActionState,
+} from './pipelineDashboardState'
 
 const EMPTY_STATE: PipelineState = {
   projectId: '',
@@ -137,53 +144,312 @@ function mapPromptReferences(prompt: PromptContract): Prompt['references'] {
   return output
 }
 
+function clipText(value: unknown, limit = 260): string {
+  const text = String(value || '').trim()
+  if (text.length <= limit) return text
+  return `${text.slice(0, limit - 1).trimEnd()}…`
+}
+
+function mapPromptKind(prompt: PromptContract): Prompt['type'] {
+  if (prompt.prompt_type?.startsWith('audio_')) return 'audio'
+  if (prompt.entity_type === 'shot') return 'shot'
+  if (prompt.phase === 'shot_prompt_building' || prompt.phase === 'frame_generation' || prompt.phase === 'video_generation') {
+    return 'shot'
+  }
+  return 'asset'
+}
+
+function mapLivePromptKind(item: LiveGenerationContract): Prompt['type'] {
+  if (item.phase === 'audio_production' || item.item_type === 'audio') return 'audio'
+  if (
+    item.phase === 'shot_prompt_building' ||
+    item.phase === 'frame_generation' ||
+    item.phase === 'video_generation' ||
+    item.item_type === 'shot_prompt'
+  ) {
+    return 'shot'
+  }
+  return 'asset'
+}
+
+function mapLiveStatus(status: string): Shot['status'] {
+  if (status === 'failed') return 'failed'
+  if (status === 'complete' || status === 'completed') return 'complete'
+  if (status === 'checkpoint') return 'pending'
+  return 'generating'
+}
+
+function mergeShotsWithLiveGenerations(
+  baseShots: Shot[],
+  liveGenerations: LiveGenerationContract[]
+): Shot[] {
+  const byId = new Map(baseShots.map((shot) => [shot.id, shot]))
+
+  liveGenerations.forEach((item, index) => {
+    const shotId = String(item.shot_id || item.item_id || '')
+    if (!shotId) return
+    if (
+      item.phase !== 'shot_prompt_building' &&
+      item.phase !== 'frame_generation' &&
+      item.phase !== 'video_generation'
+    ) {
+      return
+    }
+
+    const existing = byId.get(shotId)
+    const fallbackNumber = Number.isFinite(Number(item.shot_index))
+      ? Number(item.shot_index) + 1
+      : baseShots.length + index + 1
+    const nextStatus =
+      item.phase === 'video_generation'
+        ? mapLiveStatus(item.status)
+        : item.status === 'failed'
+          ? 'failed'
+          : existing?.status === 'complete'
+            ? existing.status
+            : 'generating'
+
+    byId.set(shotId, {
+      id: shotId,
+      number: existing?.number || fallbackNumber,
+      status: nextStatus,
+      duration: existing?.duration,
+      prompt: clipText(item.prompt_text || existing?.prompt || item.item_name || 'Generating shot'),
+      motionDescription: clipText(item.stream_text || existing?.motionDescription || ''),
+      thumbnail:
+        existing?.thumbnail ||
+        item.thumbnail_url ||
+        (item.phase === 'frame_generation' ? item.output_url || undefined : undefined),
+      videoUrl:
+        existing?.videoUrl ||
+        (item.phase === 'video_generation' ? item.output_url || undefined : undefined),
+      frameUrl:
+        existing?.frameUrl ||
+        (item.phase === 'frame_generation'
+          ? item.output_url || item.thumbnail_url || undefined
+          : undefined),
+      isPlaceholder: existing?.isPlaceholder ?? !existing,
+      streamText: clipText(item.stream_text || item.prompt_text || ''),
+    })
+  })
+
+  return Array.from(byId.values()).sort((left, right) => left.number - right.number)
+}
+
+function mergeAssetsWithLiveGenerations(
+  baseAssets: Asset[],
+  liveGenerations: LiveGenerationContract[]
+): Asset[] {
+  const byId = new Map(baseAssets.map((asset) => [asset.id, asset]))
+
+  liveGenerations.forEach((item, index) => {
+    if (item.phase !== 'asset_generation') return
+    const assetId = String(item.item_id || item.key || `asset-${index}`)
+    const rawType = String(item.item_type || '')
+    const assetType: Asset['type'] =
+      rawType.includes('character')
+        ? 'character_ref'
+        : rawType.includes('location')
+          ? 'location_ref'
+          : rawType.includes('frame')
+            ? 'start_frame'
+            : 'style_frame'
+
+    const existing = byId.get(assetId)
+    byId.set(assetId, {
+      id: assetId,
+      name: existing?.name || item.item_name || 'Generating asset',
+      type: existing?.type || assetType,
+      thumbnail: existing?.thumbnail || item.thumbnail_url || item.output_url || '',
+      qcScore: existing?.qcScore,
+      status: mapLiveStatus(item.status),
+      prompt: clipText(item.prompt_text || existing?.prompt || item.item_name),
+      isPlaceholder: existing?.isPlaceholder ?? !existing,
+      streamText: clipText(item.stream_text || item.prompt_text || ''),
+    })
+  })
+
+  return Array.from(byId.values())
+}
+
+function buildPromptFeed(
+  prompts: PromptContract[],
+  shots: Shot[],
+  assets: Asset[],
+  liveGenerations: LiveGenerationContract[]
+): Prompt[] {
+  const persistedPrompts: Prompt[] = prompts.map((prompt) => ({
+    id: prompt.id,
+    text: prompt.text,
+    type: mapPromptKind(prompt),
+    references: mapPromptReferences(prompt),
+    status: mapPromptStatus(prompt),
+    params: prompt.generation_params,
+    qcScore:
+      typeof prompt.generation_params?.qc_score === 'number'
+        ? Number(prompt.generation_params.qc_score)
+        : undefined,
+    phase: prompt.phase || undefined,
+    editable: prompt.editable ?? mapPromptKind(prompt) === 'shot',
+  }))
+
+  const livePrompts: Prompt[] = liveGenerations
+    .filter((item) => item.prompt_text || item.stream_text)
+    .map((item) => ({
+      id: `live:${item.key}`,
+      text: clipText(item.stream_text || item.prompt_text || item.item_name),
+      type: mapLivePromptKind(item),
+      references:
+        item.thumbnail_url
+          ? [{ thumbnail: item.thumbnail_url, weight: 1 }]
+          : [],
+      status: mapLiveStatus(item.status),
+      phase: item.phase,
+      editable: false,
+      isStreaming: item.status === 'generating' || item.status === 'running',
+      params:
+        item.metadata && typeof item.metadata === 'object'
+          ? item.metadata
+          : undefined,
+    }))
+
+  if (persistedPrompts.length > 0 || livePrompts.length > 0) {
+    return [...livePrompts, ...persistedPrompts]
+  }
+
+  return [
+    ...shots.slice(0, 12).map((shot) => ({
+      id: shot.id,
+      text: shot.prompt,
+      type: 'shot' as const,
+      references: [],
+      status: shot.status,
+      editable: true,
+    })),
+    ...assets.slice(0, 12).map((asset) => ({
+      id: asset.id,
+      text: asset.prompt || asset.name,
+      type: 'asset' as const,
+      references: asset.thumbnail ? [{ thumbnail: asset.thumbnail, weight: 1 }] : [],
+      status: asset.status,
+      editable: false,
+    })),
+  ]
+}
+
 const PipelineDashboardPage: React.FC = () => {
   const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
-  const { currentProject, fetchProject } = useProjectStore()
+  const queryClient = useQueryClient()
 
-  const [state, setState] = useState<PipelineState>(EMPTY_STATE)
+  // Use React Query for data fetching - automatic deduplication
+  const {
+    data: currentProject,
+    error: projectQueryError,
+    isLoading: isProjectLoading,
+  } = useProject(id)
+  const {
+    data: dashboardData,
+    error: dashboardQueryError,
+    isLoading: isDashboardLoading,
+  } = useDashboardData(id)
+  const { data: shots = [] } = useShots(id)
+  const { data: assets = [] } = useAssets(id)
+  const { data: prompts = [] } = usePrompts(id)
+  const pipelineRealtime = usePipelineRealtime(id, dashboardData?.pipeline)
+
   const [selectedShot, setSelectedShot] = useState<Shot | null>(null)
-  const [checkpointPhase, setCheckpointPhase] = useState<PipelinePhase | null>(null)
-  const [checkpointData, setCheckpointData] = useState<CheckpointData | null>(null)
-  const [pipelineError, setPipelineError] = useState<string | null>(null)
   const [isExporting, setIsExporting] = useState(false)
-  const latestHydrateIdRef = useRef(0)
+  const [isUpdatingPipelineState, setIsUpdatingPipelineState] = useState(false)
+  const statusRefreshTimerRef = useRef<number | null>(null)
+
+  const invalidatePipelineStatusAndDashboard = useCallback(() => {
+    if (!id) return
+    void queryClient.invalidateQueries({ queryKey: pipelineKeys.status(id) })
+    void queryClient.invalidateQueries({ queryKey: pipelineKeys.dashboard(id) })
+  }, [id, queryClient])
+
+  const schedulePipelineStatusRefresh = useCallback(
+    (delayMs = 500) => {
+      if (!id) return
+      if (statusRefreshTimerRef.current !== null) return
+      statusRefreshTimerRef.current = window.setTimeout(() => {
+        statusRefreshTimerRef.current = null
+        invalidatePipelineStatusAndDashboard()
+      }, delayMs)
+    },
+    [id, invalidatePipelineStatusAndDashboard]
+  )
+
+  const invalidatePipelinePrompts = useCallback(() => {
+    if (!id) return
+    void queryClient.invalidateQueries({ queryKey: pipelineKeys.prompts(id) })
+  }, [id, queryClient])
 
   const markShotsGenerating = useCallback((shotIds: string[]) => {
-    if (shotIds.length === 0) return
-
-    const shotIdSet = new Set(shotIds)
-    setState((prev) => ({
-      ...prev,
-      shots: prev.shots.map((shot) =>
-        shotIdSet.has(shot.id) ? { ...shot, status: 'generating' } : shot
-      ),
-    }))
-  }, [])
+    shotIds.forEach((shotId, index) => {
+      pipelineRealtime.upsertLiveGeneration({
+        key: `frame_generation:frame:${shotId}`,
+        phase: 'frame_generation',
+        item_type: 'frame',
+        item_id: shotId,
+        item_name: `Shot ${index + 1}`,
+        status: 'generating',
+        progress: 0,
+        prompt_text: 'Regenerating shot',
+        stream_text: 'Regenerating shot',
+        updated_at: new Date().toISOString(),
+      })
+    })
+  }, [pipelineRealtime])
 
   const markAssetsStatus = useCallback((assetIds: string[], status: Asset['status']) => {
-    const assetIdSet = new Set(assetIds)
-    setState((prev) => ({
-      ...prev,
-      assets: prev.assets.map((asset) => {
-        const shouldUpdate = assetIds.length === 0 || assetIdSet.has(asset.id)
-        return shouldUpdate ? { ...asset, status } : asset
-      }),
-    }))
-  }, [])
+    assetIds.forEach((assetId, index) => {
+      pipelineRealtime.upsertLiveGeneration({
+        key: `asset_generation:asset:${assetId}`,
+        phase: 'asset_generation',
+        item_type: 'asset',
+        item_id: assetId,
+        item_name: `Asset ${index + 1}`,
+        status: status === 'failed' ? 'failed' : status === 'complete' ? 'complete' : 'generating',
+        progress: status === 'complete' ? 100 : 0,
+        prompt_text: status === 'complete' ? 'Asset approved' : 'Asset regeneration requested',
+        stream_text: status === 'complete' ? 'Asset approved' : 'Asset regeneration requested',
+        updated_at: new Date().toISOString(),
+      })
+    })
+  }, [pipelineRealtime])
 
-  const briefData = useMemo<CreativeBrief>(() => normalizeCreativeBrief(
-    extractCreativeBriefSource(checkpointData, currentProject),
-    {
-      title: currentProject?.name || state.projectName,
+  const briefData = useMemo<CreativeBrief>(() => {
+    // Try to get characters from master_script if available
+    const masterScriptChars = currentProject?.master_script?.characters
+    const mainCharacters = masterScriptChars
+      ? Object.values(masterScriptChars).map((char: CharacterDefinition) => ({
+          id: char.characterId,
+          name: char.name,
+          role: char.role,
+          description: char.description || '',
+        }))
+      : []
+
+    return {
+      title: currentProject?.name || 'Project',
       logline: currentProject?.description || 'Generated brief ready for review',
+      mainCharacters,
       setting: 'To be generated',
-    },
-  ), [checkpointData, currentProject, state.projectName])
+      visualStyle: 'cinematic',
+      duration: '60s',
+      technicalSpecs: {
+        aspectRatio: '16:9',
+        frameRate: '24',
+        language: 'English',
+        resolution: '1080p',
+      },
+    }
+  }, [currentProject?.name, currentProject?.description, currentProject?.master_script])
 
   const scriptData = useMemo<Script>(() => ({
-    title: currentProject?.name || state.projectName,
+    title: currentProject?.name || 'Project',
     logline: currentProject?.description || 'Generated script draft',
     acts: [
       {
@@ -191,7 +457,7 @@ const PipelineDashboardPage: React.FC = () => {
         number: 1,
         title: 'Act I',
         description: 'Generated script',
-        scenes: state.shots.slice(0, 6).map((shot, index) => ({
+        scenes: shots.slice(0, 6).map((shot, index) => ({
           id: `scene-${index + 1}`,
           number: index + 1,
           title: `Scene ${index + 1}`,
@@ -199,14 +465,144 @@ const PipelineDashboardPage: React.FC = () => {
           timeOfDay: 'Day',
           shots: [{
             id: shot.id,
-            number: shot.number,
-            description: shot.prompt,
+            number: shot.sequence,
+            description: shot.description,
             duration: `00:${String(Math.max(shot.duration || 5, 5)).padStart(2, '0')}`,
           }],
         })),
       },
     ],
-  }), [currentProject?.name, currentProject?.description, state.projectName, state.shots])
+  }), [currentProject?.name, currentProject?.description, shots])
+
+  // Derive state from React Query data - automatic deduplication via TanStack Query
+  const derivedState = useMemo(() => {
+    if (!id || !dashboardData) return EMPTY_STATE
+
+    const promptByShotId = new Map<string, PromptContract>(
+      prompts.map((prompt) => [prompt.shot_id, prompt])
+    )
+
+    const liveCurrentPhase = pipelineRealtime.currentPhase || dashboardData.pipeline.current_phase
+    const pipelineStatusValue = String(dashboardData.pipeline.status)
+    const phases: Phase[] = dashboardData.phases.map((phase) => ({
+      id: phase.phase,
+      name: PHASE_LABELS[phase.phase] || phase.phase,
+      status:
+        phase.phase === liveCurrentPhase
+          ? pipelineStatusValue === 'completed' || pipelineStatusValue === 'complete'
+            ? 'completed'
+            : pipelineStatusValue === 'failed'
+                ? 'failed'
+                : 'in_progress'
+          : mapPhaseStatus(phase.status),
+      progress:
+        phase.phase === liveCurrentPhase
+          ? pipelineRealtime.progress
+          : phase.progress <= 1
+            ? phase.progress * 100
+            : phase.progress,
+      description: PHASE_LABELS[phase.phase] || phase.phase,
+      duration: undefined,
+    }))
+
+    const mappedShots = mergeShotsWithLiveGenerations(
+      shots.map((shot) => ({
+        id: shot.id,
+        number: shot.sequence || 0,
+        status: mapShotStatus(shot.status),
+        duration: shot.duration,
+        prompt: promptByShotId.get(shot.id)?.text || shot.description || 'Generated shot',
+        motionDescription: '',
+        thumbnail: (shot.metadata?.thumbnail_url as string | undefined) || undefined,
+        videoUrl: (shot.metadata?.video_url as string | undefined) || undefined,
+      })),
+      pipelineRealtime.liveGenerations
+    )
+
+    const mappedAssets = mergeAssetsWithLiveGenerations(
+      assets.map((asset) => ({
+        id: asset.id,
+        name: String(asset.metadata?.name || asset.type),
+        type: mapAssetType(asset.type),
+        thumbnail: asset.thumbnail_url || asset.url || '',
+        qcScore: typeof asset.metadata?.qc_score === 'number' ? Number(asset.metadata.qc_score) : undefined,
+        status: mapAssetStatus(asset.status),
+        prompt: String(asset.metadata?.prompt || ''),
+      })),
+      pipelineRealtime.liveGenerations
+    )
+
+    const mappedPrompts = buildPromptFeed(
+      prompts,
+      mappedShots,
+      mappedAssets,
+      pipelineRealtime.liveGenerations
+    )
+
+    const activities: ActivityEvent[] = [
+      ...pipelineRealtime.activityLog.map((entry) => ({
+        id: entry.id,
+        timestamp: new Date(entry.timestamp),
+        category: (
+          entry.type === 'error'
+            ? 'error'
+            : entry.type === 'warning'
+              ? 'generation'
+              : 'system'
+        ) as ActivityEvent['category'],
+        message: entry.message,
+        status: (entry.type === 'error' ? 'error' : 'success') as ActivityEvent['status'],
+      })),
+      ...dashboardData.recent_activity.map((entry) => ({
+        id: entry.id,
+        timestamp: new Date(entry.timestamp),
+        category: (
+          entry.type === 'error'
+            ? 'error'
+            : entry.type === 'qc'
+              ? 'qc'
+              : entry.type === 'generation'
+                ? 'generation'
+                : 'system'
+        ) as ActivityEvent['category'],
+        message: entry.message,
+        status: (entry.type === 'error' ? 'error' : 'success') as ActivityEvent['status'],
+      })),
+    ].slice(0, 100)
+
+    const currentlyActivePhaseIndex = phases.findIndex((phase) => phase.status === 'in_progress')
+
+    return {
+      projectId: id,
+      projectName: currentProject?.name || 'Project',
+      currentPhase: currentlyActivePhaseIndex >= 0 ? currentlyActivePhaseIndex : phases.length,
+      totalCost: Math.max(0, pipelineRealtime.totalCost),
+      elapsedTime: 0,
+      estimatedTimeRemaining: Math.max(0, pipelineRealtime.estimatedTimeRemaining),
+      phases,
+      shots: mappedShots,
+      assets: mappedAssets,
+      audioTracks: [],
+      activities,
+      prompts: mappedPrompts,
+      isPaused: dashboardData.pipeline.status === 'paused',
+    }
+  }, [
+    assets,
+    currentProject?.name,
+    dashboardData,
+    id,
+    pipelineRealtime.activityLog,
+    pipelineRealtime.currentPhase,
+    pipelineRealtime.estimatedTimeRemaining,
+    pipelineRealtime.liveGenerations,
+    pipelineRealtime.progress,
+    pipelineRealtime.totalCost,
+    prompts,
+    shots,
+  ])
+
+  const state = derivedState
 
   const checkpointAssets = useMemo<CheckpointAsset[]>(() => (
     state.assets.map((asset) => ({
@@ -220,263 +616,66 @@ const PipelineDashboardPage: React.FC = () => {
     }))
   ), [state.assets])
 
-  const hydrate = useCallback(async () => {
-    if (!id) return
-
-    const requestId = ++latestHydrateIdRef.current
-
-    const [dashboard, shotsResult, assetsResult, promptContracts] = await Promise.all([
-      pipelineService.getDashboardData(id),
-      shotService.getShots(id),
-      assetService.getAssets(id),
-      pipelineService.getPrompts(id).catch(() => []),
-      fetchProject(id),
-    ])
-
-    const promptByShotId = new Map<string, PromptContract>(
-      promptContracts.map((prompt) => [prompt.shot_id, prompt])
-    )
-
-    const phases: Phase[] = dashboard.phases.map((phase) => ({
-      id: phase.phase,
-      name: PHASE_LABELS[phase.phase] || phase.phase,
-      status: mapPhaseStatus(phase.status),
-      progress: phase.progress <= 1 ? phase.progress * 100 : phase.progress,
-      description: PHASE_LABELS[phase.phase] || phase.phase,
-      duration: undefined,
-    }))
-
-    const shots: Shot[] = shotsResult.data.map((shot) => ({
-      id: shot.id,
-      number: shot.sequence || 0,
-      status: mapShotStatus(shot.status),
-      duration: shot.duration,
-      prompt: promptByShotId.get(shot.id)?.text || shot.description || 'Generated shot',
-      motionDescription: '',
-      thumbnail: (shot.metadata.thumbnail_url as string | undefined) || undefined,
-      videoUrl: (shot.metadata.video_url as string | undefined) || undefined,
-    }))
-
-    const assets: Asset[] = assetsResult.data.map((asset) => ({
-      id: asset.id,
-      name: String(asset.metadata.name || asset.type),
-      type: mapAssetType(asset.type),
-      thumbnail: asset.thumbnail_url || asset.url || '',
-      qcScore: typeof asset.metadata.qc_score === 'number' ? Number(asset.metadata.qc_score) : undefined,
-      status: mapAssetStatus(asset.status),
-      prompt: String(asset.metadata.prompt || ''),
-    }))
-
-    const prompts: Prompt[] = promptContracts.length > 0
-      ? promptContracts.map((prompt) => ({
-          id: prompt.id,
-          text: prompt.text,
-          type: 'shot',
-          references: mapPromptReferences(prompt),
-          status: mapPromptStatus(prompt),
-          params: prompt.generation_params,
-          qcScore:
-            typeof prompt.generation_params?.qc_score === 'number'
-              ? Number(prompt.generation_params.qc_score)
-              : undefined,
-        }))
-      : [
-          ...shots.slice(0, 12).map((shot) => ({
-            id: shot.id,
-            text: shot.prompt,
-            type: 'shot' as const,
-            references: [],
-            status: shot.status,
-          })),
-          ...assets.slice(0, 12).map((asset) => ({
-            id: asset.id,
-            text: asset.prompt || asset.name,
-            type: 'asset' as const,
-            references: asset.thumbnail ? [{ thumbnail: asset.thumbnail, weight: 1 }] : [],
-            status: asset.status,
-          })),
-        ]
-
-    const activities: ActivityEvent[] = dashboard.recent_activity.map((entry) => ({
-      id: entry.id,
-      timestamp: new Date(entry.timestamp),
-      category: entry.type === 'error' ? 'error' : entry.type === 'qc' ? 'qc' : entry.type === 'generation' ? 'generation' : 'system',
-      message: entry.message,
-      status: entry.type === 'error' ? 'error' : 'success',
-    }))
-
-    const currentlyActivePhaseIndex = phases.findIndex((phase) => phase.status === 'in_progress')
-
-    if (requestId !== latestHydrateIdRef.current) {
-      return
-    }
-
-    const resolvedProjectName = useProjectStore.getState().currentProject?.name || currentProject?.name || 'Project'
-
-    setState({
-      projectId: id,
-      projectName: resolvedProjectName,
-      currentPhase: currentlyActivePhaseIndex >= 0 ? currentlyActivePhaseIndex : phases.length,
-      totalCost: 0,
-      elapsedTime: 0,
-      estimatedTimeRemaining: 0,
-      phases,
-      shots,
-      assets,
-      audioTracks: [],
-      activities,
-      prompts,
-      isPaused: dashboard.pipeline.status === 'paused',
-    })
-
-    setCheckpointData(dashboard.pipeline.checkpoint_data ?? null)
-
-    if (dashboard.pipeline.checkpoint_required) {
-      setCheckpointPhase(dashboard.pipeline.checkpoint_required as PipelinePhase)
-      return
-    }
-    setCheckpointData(null)
-    setCheckpointPhase(null)
-  }, [id, fetchProject, currentProject?.name])
-
-  useEffect(() => {
-    void hydrate()
-  }, [hydrate])
-
   useEffect(() => {
     if (!id) return
 
-    websocketService.connect(id)
     const unsubscribers = [
       websocketService.subscribe('pipeline_phase_changed', () => {
-        void hydrate()
+        schedulePipelineStatusRefresh()
       }),
       websocketService.subscribe('phase_changed', () => {
-        void hydrate()
+        schedulePipelineStatusRefresh()
       }),
       websocketService.subscribe('pipeline_progress', () => {
-        void hydrate()
+        schedulePipelineStatusRefresh(1200)
       }),
       websocketService.subscribe('asset_generated', () => {
-        void hydrate()
+        queryClient.invalidateQueries({ queryKey: ['assets', 'list', id] })
+        schedulePipelineStatusRefresh(200)
       }),
       websocketService.subscribe('shot_video_complete', () => {
-        void hydrate()
+        queryClient.invalidateQueries({ queryKey: ['shots', 'list', id] })
+        schedulePipelineStatusRefresh(200)
       }),
-      websocketService.subscribe('cost_updated', (payload) => {
-        const data = payload as Record<string, unknown>
-        const totalCost = Number(data.total_cost ?? 0)
-        setState((prev) => ({
-          ...prev,
-          totalCost: Number.isFinite(totalCost) ? Math.max(0, totalCost) : prev.totalCost,
-        }))
-      }),
-      websocketService.subscribe('time_estimate', (payload) => {
-        const data = payload as Record<string, unknown>
-        const estimated = Number(data.estimated_seconds ?? 0)
-        setState((prev) => ({
-          ...prev,
-          estimatedTimeRemaining: Number.isFinite(estimated) ? Math.max(0, estimated) : prev.estimatedTimeRemaining,
-        }))
-      }),
-      websocketService.subscribe('checkpoint_reached', (payload) => {
-        const data = payload as Record<string, unknown>
-        setCheckpointPhase((data.phase as PipelinePhase) || PipelinePhase.IDEATION)
-        void hydrate()
+      websocketService.subscribe('checkpoint_reached', () => {
+        schedulePipelineStatusRefresh(100)
       }),
       websocketService.subscribe('pipeline_complete', () => {
-        setCheckpointPhase(null)
-        setPipelineError(null)
-        void hydrate()
+        invalidatePipelineStatusAndDashboard()
+        invalidatePipelinePrompts()
+        queryClient.invalidateQueries({ queryKey: ['shots', 'list', id] })
+        queryClient.invalidateQueries({ queryKey: ['assets', 'list', id] })
       }),
-      websocketService.subscribe('pipeline_error', (payload) => {
-        const data = payload as Record<string, unknown>
-        setPipelineError(String(data.error || 'Pipeline failed unexpectedly'))
-        void hydrate()
-      }),
-      websocketService.subscribe('processing_log', (payload) => {
-        const data = payload as Record<string, unknown>
-        const level = String(data.level || 'info')
-        const status: ActivityEvent['status'] = level === 'error' ? 'error' : 'success'
-        const category: ActivityEvent['category'] =
-          level === 'error' ? 'error' : level === 'warning' ? 'generation' : 'system'
-        setState((prev) => ({
-          ...prev,
-          activities: [
-            {
-              id: `processing-log-${Date.now()}`,
-              timestamp: new Date(),
-              category,
-              message: String(data.message || 'Processing update'),
-              status,
-            },
-            ...prev.activities,
-          ].slice(0, 100),
-        }))
-      }),
-      websocketService.subscribe('asset_qc_result', (payload) => {
-        const data = payload as Record<string, unknown>
-        const assetId = String(data.asset_id || '')
-        const score = Number(data.qc_score)
-        const passed = data.passed !== false
-        const activityStatus: ActivityEvent['status'] = passed ? 'success' : 'error'
-
-        setState((prev) => ({
-          ...prev,
-          assets: prev.assets.map((asset) => {
-            if (asset.id !== assetId) return asset
-            return {
-              ...asset,
-              qcScore: Number.isFinite(score) ? score : asset.qcScore,
-              status: passed ? asset.status : 'failed',
-            }
-          }),
-          activities: [
-            {
-              id: `qc-${assetId}-${Date.now()}`,
-              timestamp: new Date(),
-              category: 'qc' as const,
-              message: passed
-                ? `Asset ${assetId} passed QC`
-                : `Asset ${assetId} failed QC`,
-              status: activityStatus,
-            },
-            ...prev.activities,
-          ].slice(0, 100),
-        }))
-      }),
-      websocketService.subscribe('shot_failed', (payload) => {
-        const data = payload as Record<string, unknown>
-        const shotId = String(data.shot_id || '')
-        const error = String(data.error || 'Shot generation failed')
-        setState((prev) => ({
-          ...prev,
-          shots: prev.shots.map((shot) => {
-            if (shot.id !== shotId) return shot
-            return { ...shot, status: 'failed' }
-          }),
-          activities: [
-            {
-              id: `failed-${shotId}-${Date.now()}`,
-              timestamp: new Date(),
-              category: 'error' as const,
-              message: error,
-              status: 'error' as const,
-            },
-            ...prev.activities,
-          ].slice(0, 100),
-        }))
+      websocketService.subscribe('pipeline_error', () => {
+        schedulePipelineStatusRefresh(100)
       }),
     ]
 
     return () => {
+      if (statusRefreshTimerRef.current !== null) {
+        window.clearTimeout(statusRefreshTimerRef.current)
+        statusRefreshTimerRef.current = null
+      }
       unsubscribers.forEach((unsubscribe) => unsubscribe())
-      websocketService.disconnect()
     }
-  }, [id, hydrate])
+  }, [
+    id,
+    invalidatePipelinePrompts,
+    invalidatePipelineStatusAndDashboard,
+    queryClient,
+    schedulePipelineStatusRefresh,
+  ])
+
+  const checkpointPhase = (
+    pipelineRealtime.checkpointRequired ||
+    (dashboardData?.pipeline.status === PipelineStatus.CHECKPOINT
+      ? dashboardData.pipeline.checkpoint_required || dashboardData.pipeline.current_phase || null
+      : dashboardData?.pipeline.checkpoint_required || null) ||
+    null
+  ) as PipelinePhase | null
 
   const currentlyGenerating = useMemo(
-    () => state.shots.find((s) => s.status === 'generating') || null,
+    () => state.shots.filter((s) => s.status === 'generating').slice(0, 4),
     [state.shots]
   )
 
@@ -486,22 +685,41 @@ const PipelineDashboardPage: React.FC = () => {
 
   const currentPhase = state.phases.find((p) => p.status === 'in_progress')
   const completedShots = state.shots.filter((s) => s.status === 'complete').length
+  const currentPipelineStatus = dashboardData?.pipeline.status || null
+  const primaryAction = getPipelinePrimaryActionState(currentPipelineStatus)
+  const phaseBadgeLabel = getPipelinePhaseBadgeLabel(currentPipelineStatus, currentPhase?.name || null)
 
   const handlePause = async () => {
     if (!id) return
-    await pipelineService.pausePipeline(id)
-    void hydrate()
+    try {
+      setIsUpdatingPipelineState(true)
+      await pipelineService.pausePipeline(id)
+      invalidatePipelineStatusAndDashboard()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to pause pipeline.'
+      toast.error('Pipeline Action Failed', message)
+    } finally {
+      setIsUpdatingPipelineState(false)
+    }
   }
 
   const handleResume = async () => {
     if (!id) return
-    await pipelineService.resumePipeline(id)
-    void hydrate()
+    try {
+      setIsUpdatingPipelineState(true)
+      await pipelineService.resumePipeline(id)
+      invalidatePipelineStatusAndDashboard()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to resume pipeline.'
+      toast.error('Pipeline Action Failed', message)
+    } finally {
+      setIsUpdatingPipelineState(false)
+    }
   }
 
-  const handleExport = () => {
+  const handleOpenProjectWorkspace = () => {
     if (!id) return
-    navigate(`/project/${id}`)
+    navigate(`/project/${id}/details`)
   }
 
   const handleReturnToChat = () => navigate(`/project/${id}`)
@@ -520,7 +738,8 @@ const PipelineDashboardPage: React.FC = () => {
       URL.revokeObjectURL(downloadUrl)
     } catch (error) {
       console.error('Export failed:', error)
-      alert('Failed to export project. Please try again.')
+      const message = error instanceof Error ? error.message : 'Failed to export project.'
+      toast.error('Export Failed', message)
     } finally {
       setIsExporting(false)
     }
@@ -529,36 +748,36 @@ const PipelineDashboardPage: React.FC = () => {
   const handleRetryCurrent = async () => {
     if (!id || !currentPhase) return
     await pipelineService.retryPhase(id, currentPhase.id as PipelinePhase)
-    void hydrate()
+    invalidatePipelineStatusAndDashboard()
   }
 
   const handlePromptEdit = async (prompt: Prompt) => {
-    if (!id) return
+    if (!id || prompt.editable === false) return
     const updatedText = window.prompt('Edit prompt text', prompt.text)
     if (updatedText === null) return
     const text = updatedText.trim()
     if (!text || text === prompt.text.trim()) return
     await pipelineService.updatePrompt(id, prompt.id, { text })
-    setState((prev) => ({
-      ...prev,
-      prompts: prev.prompts.map((entry) =>
-        entry.id === prompt.id ? { ...entry, text } : entry
-      ),
-    }))
-    void hydrate()
+    invalidatePipelinePrompts()
   }
 
   const handlePromptRegenerate = async (prompt: Prompt) => {
-    if (!id) return
+    if (!id || prompt.editable === false) return
     const feedback = window.prompt('Optional regeneration feedback', '')
     await pipelineService.regeneratePrompt(id, prompt.id, feedback?.trim() || undefined)
-    setState((prev) => ({
-      ...prev,
-      prompts: prev.prompts.map((entry) =>
-        entry.id === prompt.id ? { ...entry, status: 'generating' } : entry
-      ),
-    }))
-    void hydrate()
+    pipelineRealtime.upsertLiveGeneration({
+      key: `shot_prompt_building:shot_prompt:${prompt.id}`,
+      phase: prompt.phase || 'shot_prompt_building',
+      item_type: 'shot_prompt',
+      item_id: prompt.id,
+      item_name: 'Regenerating prompt',
+      status: 'generating',
+      progress: 0,
+      prompt_text: prompt.text,
+      stream_text: feedback?.trim() || prompt.text,
+      updated_at: new Date().toISOString(),
+    })
+    invalidatePipelinePrompts()
   }
 
   const handleAssetReplacement = async (asset: Asset) => {
@@ -570,26 +789,9 @@ const PipelineDashboardPage: React.FC = () => {
     input.onchange = async () => {
       const file = input.files?.[0]
       if (!file) return
-      const replacedAsset = await assetService.replaceAsset(id, asset.id, file)
-      setState((prev) => ({
-        ...prev,
-        assets: prev.assets.map((entry) => {
-          if (entry.id !== asset.id) return entry
-          return {
-            ...entry,
-            name: String(replacedAsset.metadata.name || replacedAsset.type),
-            type: mapAssetType(replacedAsset.type),
-            thumbnail: replacedAsset.thumbnail_url || replacedAsset.url || entry.thumbnail,
-            qcScore:
-              typeof replacedAsset.metadata.qc_score === 'number'
-                ? Number(replacedAsset.metadata.qc_score)
-                : entry.qcScore,
-            status: mapAssetStatus(replacedAsset.status),
-            prompt: String(replacedAsset.metadata.prompt || entry.prompt),
-          }
-        }),
-      }))
-      void hydrate()
+      await assetService.replaceAsset(id, asset.id, file)
+      queryClient.invalidateQueries({ queryKey: ['assets', 'list', id] })
+      invalidatePipelineStatusAndDashboard()
     }
     input.click()
   }
@@ -605,6 +807,62 @@ const PipelineDashboardPage: React.FC = () => {
   const characters = state.assets.filter((a) => a.type === 'character_ref')
   const locations = state.assets.filter((a) => a.type === 'location_ref')
 
+  if ((isProjectLoading || isDashboardLoading) && (!currentProject || !dashboardData)) {
+    return (
+      <Layout>
+        <div className="flex h-[calc(100vh-4rem)] items-center justify-center">
+          <Spinner size="lg" />
+        </div>
+      </Layout>
+    )
+  }
+
+  if (projectQueryError || dashboardQueryError || !dashboardData) {
+    const message =
+      (dashboardQueryError instanceof Error && dashboardQueryError.message) ||
+      (projectQueryError instanceof Error && projectQueryError.message) ||
+      'Failed to load pipeline dashboard.'
+
+    return (
+      <Layout>
+        <div className="flex h-[calc(100vh-4rem)] flex-col items-center justify-center px-6 text-center">
+          <p className="mb-2 text-base font-medium text-error-700 dark:text-error-300">
+            Unable to load pipeline dashboard
+          </p>
+          <p className="mb-4 max-w-md text-sm text-surface-600 dark:text-surface-400">
+            {message}
+          </p>
+          <div className="flex gap-3">
+            <Button variant="outline" onClick={() => navigate(`/project/${id}`)}>
+              Return to Project
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                invalidatePipelineStatusAndDashboard()
+              }}
+            >
+              Retry
+            </Button>
+          </div>
+        </div>
+      </Layout>
+    )
+  }
+
+  if (!id || !currentProject) {
+    return (
+      <Layout>
+        <div className="flex h-[calc(100vh-4rem)] flex-col items-center justify-center px-6 text-center">
+          <p className="mb-4 text-surface-600 dark:text-surface-400">Project not found</p>
+          <Button variant="primary" onClick={() => navigate('/dashboard')}>
+            Back to Dashboard
+          </Button>
+        </div>
+      </Layout>
+    )
+  }
+
   return (
     <Layout fullWidth>
       <div className="h-[calc(100vh-4rem)] flex flex-col">
@@ -619,6 +877,14 @@ const PipelineDashboardPage: React.FC = () => {
               <Button
                 variant="outline"
                 size="sm"
+                onClick={() => navigate(`/project/${id}/details`)}
+                leftIcon={<FileSearch className="h-4 w-4" />}
+              >
+                View Project Details
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
                 onClick={() => { void handleExportAll() }}
                 disabled={isExporting}
                 leftIcon={<Download className="h-4 w-4" />}
@@ -627,8 +893,8 @@ const PipelineDashboardPage: React.FC = () => {
               </Button>
               <div className="flex items-center gap-2">
                 <span className="text-sm text-surface-500 dark:text-surface-400">Phase:</span>
-                <Badge variant={currentPhase ? 'info' : 'default'} dot>
-                  {currentPhase?.name || 'Complete'}
+                <Badge variant={currentPipelineStatus === PipelineStatus.FAILED ? 'error' : currentPhase ? 'info' : 'default'} dot>
+                  {phaseBadgeLabel}
                 </Badge>
               </div>
               <div className="flex items-center gap-2">
@@ -643,10 +909,10 @@ const PipelineDashboardPage: React.FC = () => {
               </div>
             </div>
           </div>
-          {pipelineError && (
+          {pipelineRealtime.pipelineError && (
             <div className="px-6 pb-3">
               <div className="rounded-md border border-error-300 bg-error-50 px-3 py-2 text-sm text-error-700 dark:border-error-800 dark:bg-error-950/50 dark:text-error-300">
-                {pipelineError}
+                {pipelineRealtime.pipelineError}
               </div>
             </div>
           )}
@@ -666,7 +932,7 @@ const PipelineDashboardPage: React.FC = () => {
                     if (!shots.length) return
                     markShotsGenerating(shots.map((shot) => shot.id))
                     await Promise.all(shots.map((shot) => shotService.regenerateShot(shot.id)))
-                    void hydrate()
+                    queryClient.invalidateQueries({ queryKey: ['shots', 'list', id] })
                   }}
                 />
               </TabsContent>
@@ -694,7 +960,7 @@ const PipelineDashboardPage: React.FC = () => {
                     if (!id) return
                     markAssetsStatus([asset.id], 'generating')
                     await pipelineService.regenerateAssets(id, [asset.id], 'Please regenerate this asset.')
-                    void hydrate()
+                    invalidatePipelineStatusAndDashboard()
                   }}
                 />
               </TabsContent>
@@ -728,7 +994,7 @@ const PipelineDashboardPage: React.FC = () => {
                 onPhaseClick={async (phase) => {
                   if (phase.status === 'failed' && id) {
                     await pipelineService.retryPhase(id, phase.id as PipelinePhase)
-                    void hydrate()
+                    invalidatePipelineStatusAndDashboard()
                   }
                 }}
               />
@@ -742,9 +1008,9 @@ const PipelineDashboardPage: React.FC = () => {
               eta={state.estimatedTimeRemaining}
             />
 
-            {currentlyGenerating && (
+            {currentlyGenerating.length > 0 && (
               <CurrentlyGenerating
-                shot={currentlyGenerating}
+                shot={currentlyGenerating[0]}
                 progress={generatingProgress}
                 estimatedTimeRemaining={120}
               />
@@ -761,13 +1027,16 @@ const PipelineDashboardPage: React.FC = () => {
 
             <ActionButtons
               isPaused={state.isPaused}
+              primaryActionDisabled={primaryAction.disabled}
+              primaryActionLabel={primaryAction.label}
+              primaryActionLoading={isUpdatingPipelineState}
               onPause={() => {
                 void handlePause()
               }}
               onResume={() => {
                 void handleResume()
               }}
-              onExport={handleExport}
+              onOpenProjectWorkspace={handleOpenProjectWorkspace}
               onReturnToChat={handleReturnToChat}
             />
           </div>
@@ -782,7 +1051,7 @@ const PipelineDashboardPage: React.FC = () => {
           markShotsGenerating([shot.id])
           void (async () => {
             await shotService.regenerateShot(shot.id)
-            void hydrate()
+            invalidatePipelineStatusAndDashboard()
           })()
         }}
         onEditPrompt={() => handleReturnToChat()}
@@ -795,14 +1064,12 @@ const PipelineDashboardPage: React.FC = () => {
         onApprove={async () => {
           if (!id) return
           await pipelineService.approveBrief(id)
-          setCheckpointPhase(null)
-          void hydrate()
+          invalidatePipelineStatusAndDashboard()
         }}
         onStartOver={async () => {
           if (!id) return
           await pipelineService.editBrief(id, { synopsis: 'Please revise the brief using the latest feedback.' })
-          setCheckpointPhase(null)
-          void hydrate()
+          invalidatePipelineStatusAndDashboard()
         }}
       />
 
@@ -813,14 +1080,12 @@ const PipelineDashboardPage: React.FC = () => {
         onApprove={async () => {
           if (!id) return
           await pipelineService.resumePipeline(id)
-          setCheckpointPhase(null)
-          void hydrate()
+          invalidatePipelineStatusAndDashboard()
         }}
         onRequestChanges={async () => {
           if (!id) return
           await pipelineService.retryPhase(id, PipelinePhase.SCRIPT_GENERATION)
-          setCheckpointPhase(null)
-          void hydrate()
+          invalidatePipelineStatusAndDashboard()
         }}
       />
 
@@ -828,34 +1093,34 @@ const PipelineDashboardPage: React.FC = () => {
         open={checkpointPhase === PipelinePhase.ASSET_GENERATION}
         onClose={() => undefined}
         assets={checkpointAssets}
-        onApprove={async () => {
+        onApprove={async (assetId) => {
           if (!id) return
-          await pipelineService.approveAssets(id, [])
-          markAssetsStatus([], 'complete')
-          setCheckpointPhase(null)
-          void hydrate()
+          await pipelineService.approveAssets(id, [assetId])
+          markAssetsStatus([assetId], 'complete')
+          invalidatePipelineStatusAndDashboard()
         }}
-        onApproveAll={async () => {
+        onApproveAll={async (type) => {
           if (!id) return
-          const approvedAssetIds = checkpointAssets.map((asset) => asset.id)
+          const approvedAssetIds = checkpointAssets
+            .filter((asset) => (type ? asset.type === type : true))
+            .map((asset) => asset.id)
+          if (approvedAssetIds.length === 0) return
           await pipelineService.approveAssets(id, approvedAssetIds)
           markAssetsStatus(approvedAssetIds, 'complete')
-          setCheckpointPhase(null)
-          void hydrate()
+          invalidatePipelineStatusAndDashboard()
         }}
         onRegenerate={async (assetId, feedback) => {
           if (!id) return
           markAssetsStatus([assetId], 'generating')
           await pipelineService.regenerateAssets(id, [assetId], feedback || 'Please regenerate this asset.')
-          void hydrate()
+          invalidatePipelineStatusAndDashboard()
         }}
         onContinue={async () => {
           if (!id) return
           const approvedAssetIds = checkpointAssets.map((asset) => asset.id)
           await pipelineService.approveAssets(id, approvedAssetIds)
           markAssetsStatus(approvedAssetIds, 'complete')
-          setCheckpointPhase(null)
-          void hydrate()
+          invalidatePipelineStatusAndDashboard()
         }}
       />
     </Layout>

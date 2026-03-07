@@ -84,7 +84,7 @@ async def get_chat_history(
         limit=pagination.page_size,
         offset=pagination.offset,
     )
-    total = len(messages)
+    total = await chat_repo.count_by_project(project_id)
 
     items = [
         MessageResponse(

@@ -1,11 +1,8 @@
 import { create } from 'zustand'
 import { persist, devtools } from 'zustand/middleware'
-import type { User, Session, SignupResponse } from '@/types'
-
-interface ApiError extends Error {
-  code?: string
-  details?: Record<string, unknown>
-}
+import type { User, Session } from '@/types'
+import { ApiClientError, api } from '@/services/api'
+import { authService } from '@/services/authService'
 
 interface AuthState {
   user: User | null
@@ -13,11 +10,13 @@ interface AuthState {
   isLoading: boolean
   isAuthenticated: boolean
   error: string | null
+  errorCode: string | null
   pendingVerificationEmail: string | null
   setUser: (user: User | null) => void
   setSession: (session: Session | null) => void
   setLoading: (loading: boolean) => void
   setError: (error: string | null) => void
+  setErrorCode: (errorCode: string | null) => void
   setPendingVerificationEmail: (email: string | null) => void
   clearError: () => void
   login: (email: string, password: string) => Promise<void>
@@ -29,29 +28,25 @@ interface AuthState {
   checkSession: () => Promise<void>
 }
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:3000/api'
-
-async function apiRequest<T>(
-  endpoint: string,
-  options: RequestInit = {}
-): Promise<T> {
-  const response = await fetch(`${API_BASE}${endpoint}`, {
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...options.headers,
-    },
-  })
-
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({ message: 'Request failed' }))
-    const error = new Error(errorData.message || errorData.error || `HTTP ${response.status}`) as ApiError
-    error.code = errorData.code
-    error.details = errorData.details
-    throw error
+function getErrorState(error: unknown, fallbackMessage: string) {
+  if (error instanceof ApiClientError) {
+    return {
+      error: error.message || fallbackMessage,
+      errorCode: error.code || null,
+    }
   }
 
-  return response.json()
+  if (error instanceof Error) {
+    return {
+      error: error.message || fallbackMessage,
+      errorCode: null,
+    }
+  }
+
+  return {
+    error: fallbackMessage,
+    errorCode: null,
+  }
 }
 
 export const useAuthStore = create<AuthState>()(
@@ -63,31 +58,31 @@ export const useAuthStore = create<AuthState>()(
         isLoading: false,
         isAuthenticated: false,
         error: null,
+        errorCode: null,
         pendingVerificationEmail: null,
 
         setUser: (user) => set({ user, isAuthenticated: !!user }),
         setSession: (session) => set({ session, isAuthenticated: !!session }),
         setLoading: (isLoading) => set({ isLoading }),
         setError: (error) => set({ error }),
+        setErrorCode: (errorCode) => set({ errorCode }),
         setPendingVerificationEmail: (email) => set({ pendingVerificationEmail: email }),
-        clearError: () => set({ error: null }),
+        clearError: () => set({ error: null, errorCode: null }),
 
         login: async (email, password) => {
-          set({ isLoading: true, error: null })
+          set({ isLoading: true, error: null, errorCode: null })
           try {
-            const response = await apiRequest<{
+            const response = await authService.login(email, password) as {
               access_token: string
               refresh_token: string
               expires_in?: number
               session?: Session
               user?: User
-            }>('/auth/login', {
-              method: 'POST',
-              body: JSON.stringify({ email, password }),
-            })
+            }
             const user =
               response.user ||
-              (await apiRequest<User>('/auth/me', {
+              (await api.request<User>('/auth/me', {
+                method: 'GET',
                 headers: {
                   Authorization: `Bearer ${response.access_token}`,
                 },
@@ -100,29 +95,32 @@ export const useAuthStore = create<AuthState>()(
                   Math.floor(Date.now() / 1000) + (response.expires_in || 1800),
                 user,
               }
-            set({ session, user, isAuthenticated: true, isLoading: false, pendingVerificationEmail: null })
-          } catch (error) {
-            const apiError = error as ApiError
             set({
-              error: apiError.message || 'Login failed',
+              session,
+              user,
+              isAuthenticated: true,
               isLoading: false,
+              error: null,
+              errorCode: null,
+              pendingVerificationEmail: null,
             })
+          } catch (error) {
+            set({ ...getErrorState(error, 'Login failed'), isLoading: false })
             throw error
           }
         },
 
         signup: async (email, password, fullName): Promise<boolean> => {
-          set({ isLoading: true, error: null, pendingVerificationEmail: null })
+          set({ isLoading: true, error: null, errorCode: null, pendingVerificationEmail: null })
           try {
-            const response = await apiRequest<SignupResponse>('/auth/signup', {
-              method: 'POST',
-              body: JSON.stringify({ email, password, full_name: fullName }),
-            })
+            const response = await authService.signup(email, password, fullName)
 
             // Check if email confirmation is required
             if (response.requires_email_confirmation) {
               set({
                 isLoading: false,
+                error: null,
+                errorCode: null,
                 pendingVerificationEmail: response.email || email,
               })
               return true // Indicates email confirmation is pending
@@ -130,7 +128,8 @@ export const useAuthStore = create<AuthState>()(
 
             // Auto-login successful
             const user = response.user ||
-              (await apiRequest<User>('/auth/me', {
+              (await api.request<User>('/auth/me', {
+                method: 'GET',
                 headers: {
                   Authorization: `Bearer ${response.access_token}`,
                 },
@@ -142,26 +141,25 @@ export const useAuthStore = create<AuthState>()(
                 Math.floor(Date.now() / 1000) + (response.expires_in || 1800),
               user: user!,
             }
-            set({ session, user: user!, isAuthenticated: true, isLoading: false })
+            set({
+              session,
+              user: user!,
+              isAuthenticated: true,
+              isLoading: false,
+              error: null,
+              errorCode: null,
+            })
             return false // Indicates immediate login, no confirmation needed
           } catch (error) {
-            const apiError = error as ApiError
-            set({
-              error: apiError.message || 'Signup failed',
-              isLoading: false,
-            })
+            set({ ...getErrorState(error, 'Signup failed'), isLoading: false })
             throw error
           }
         },
 
         logout: async () => {
           set({ isLoading: true })
-          const token = get().session?.access_token
           try {
-            await apiRequest('/auth/logout', {
-              method: 'POST',
-              headers: token ? { Authorization: `Bearer ${token}` } : {},
-            })
+            await authService.logout()
           } catch {
             // Ignore logout errors
           } finally {
@@ -171,41 +169,31 @@ export const useAuthStore = create<AuthState>()(
               isAuthenticated: false,
               isLoading: false,
               error: null,
+              errorCode: null,
               pendingVerificationEmail: null,
             })
           }
         },
 
         resetPassword: async (email) => {
-          set({ isLoading: true, error: null })
+          set({ isLoading: true, error: null, errorCode: null })
           try {
-            await apiRequest<{ message: string }>('/auth/forgot-password', {
-              method: 'POST',
-              body: JSON.stringify({ email }),
-            })
-            set({ isLoading: false })
+            await authService.resetPassword(email)
+            set({ isLoading: false, error: null, errorCode: null })
           } catch (error) {
-            const apiError = error as ApiError
-            set({
-              error: apiError.message || 'Reset password failed',
-              isLoading: false,
-            })
+            set({ ...getErrorState(error, 'Reset password failed'), isLoading: false })
             throw error
           }
         },
 
         resendConfirmation: async (email) => {
-          set({ isLoading: true, error: null })
+          set({ isLoading: true, error: null, errorCode: null })
           try {
-            await apiRequest<{ message: string }>('/auth/resend-confirmation', {
-              method: 'POST',
-              body: JSON.stringify({ email }),
-            })
-            set({ isLoading: false })
+            await authService.resendConfirmationEmail(email)
+            set({ isLoading: false, error: null, errorCode: null })
           } catch (error) {
-            const apiError = error as ApiError
             set({
-              error: apiError.message || 'Failed to resend confirmation email',
+              ...getErrorState(error, 'Failed to resend confirmation email'),
               isLoading: false,
             })
             throw error
@@ -213,22 +201,12 @@ export const useAuthStore = create<AuthState>()(
         },
 
         updateProfile: async (data) => {
-          set({ isLoading: true, error: null })
+          set({ isLoading: true, error: null, errorCode: null })
           try {
-            const user = await apiRequest<User>('/auth/me', {
-              method: 'PATCH',
-              body: JSON.stringify(data),
-              headers: {
-                Authorization: `Bearer ${get().session?.access_token || ''}`,
-              },
-            })
-            set({ user, isLoading: false })
+            const user = await authService.updateProfile(data)
+            set({ user, isLoading: false, error: null, errorCode: null })
           } catch (error) {
-            const apiError = error as ApiError
-            set({
-              error: apiError.message || 'Update profile failed',
-              isLoading: false,
-            })
+            set({ ...getErrorState(error, 'Update profile failed'), isLoading: false })
             throw error
           }
         },
@@ -247,18 +225,21 @@ export const useAuthStore = create<AuthState>()(
 
           set({ isLoading: true })
           try {
-            const user = await apiRequest<User>('/auth/me', {
+            const user = await api.request<User>('/auth/me', {
+              method: 'GET',
               headers: {
                 Authorization: `Bearer ${session.access_token}`,
               },
             })
-            set({ user, isAuthenticated: true, isLoading: false })
+            set({ user, isAuthenticated: true, isLoading: false, error: null, errorCode: null })
           } catch {
             set({
               session: null,
               user: null,
               isAuthenticated: false,
               isLoading: false,
+              error: null,
+              errorCode: null,
             })
           }
         },

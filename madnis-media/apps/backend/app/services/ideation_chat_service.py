@@ -14,9 +14,47 @@ from app.pipeline.orchestrator import (
     get_pipeline_status,
     start_pipeline_for_project,
 )
-from app.utils.websocket import PIPELINE_ERROR, emit_pipeline_event, emit_processing_log
+from app.utils.websocket import (
+    PIPELINE_ERROR,
+    emit_artifact_complete,
+    emit_artifact_upsert,
+    emit_pipeline_event,
+    emit_processing_log,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def _clip_preview_text(value: Any, limit: int = 320) -> str | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if len(text) <= limit:
+        return text
+    return f"{text[: limit - 1].rstrip()}…"
+
+
+async def _emit_stream_preview(
+    project_id: str,
+    artifact_id: str,
+    phase: str,
+    title: str,
+    preview: str,
+) -> None:
+    if not preview:
+        return
+    await emit_artifact_upsert(
+        project_id,
+        {
+            "id": artifact_id,
+            "phase": phase,
+            "title": title,
+            "status": "generating",
+            "artifact_kind": "text",
+            "preview_text": _clip_preview_text(preview),
+            "full_text": preview,
+        },
+    )
 
 
 class IdeationChatResult(BaseModel):
@@ -65,7 +103,30 @@ class IdeationChatService:
                     "Analyzing initial idea",
                     {"project_id": project_id_str},
                 )
-                idea_doc = await agent.analyze_idea(initial_idea)
+                # Stream analysis to WebSocket via artifact events
+                analysis_artifact_id = f"artifact:chat:analysis:{project_id_str[:8]}"
+                await emit_artifact_upsert(project_id_str, {
+                    "id": analysis_artifact_id,
+                    "phase": "ideation",
+                    "title": "Analyzing your idea...",
+                    "status": "generating",
+                    "artifact_kind": "text",
+                })
+
+                async def _analysis_ws_handler(chunk: str) -> None:
+                    await _emit_stream_preview(
+                        project_id_str,
+                        analysis_artifact_id,
+                        "ideation",
+                        "Analyzing your idea...",
+                        chunk,
+                    )
+
+                idea_doc = await agent.analyze_idea(initial_idea, stream_handler=_analysis_ws_handler)
+                await emit_artifact_complete(project_id_str, analysis_artifact_id, {
+                    "title": "Idea Analysis",
+                    "status": "complete",
+                })
                 logger.info("Ideation: initial analysis complete for project %s", project_id_str)
             else:
                 idea_doc = IdeaDocument(**idea_doc_data)
@@ -85,7 +146,32 @@ class IdeationChatService:
                         "total_confidence": idea_doc.total_confidence,
                     },
                 )
-                idea_doc = await agent.update_idea_document(idea_doc, user_content)
+                # Stream update to WebSocket
+                update_artifact_id = f"artifact:chat:update:{project_id_str[:8]}"
+                await emit_artifact_upsert(project_id_str, {
+                    "id": update_artifact_id,
+                    "phase": "ideation",
+                    "title": "Refining your idea...",
+                    "status": "generating",
+                    "artifact_kind": "text",
+                })
+
+                async def _update_ws_handler(chunk: str) -> None:
+                    await _emit_stream_preview(
+                        project_id_str,
+                        update_artifact_id,
+                        "ideation",
+                        "Refining your idea...",
+                        chunk,
+                    )
+
+                idea_doc = await agent.update_idea_document(
+                    idea_doc, user_content, stream_handler=_update_ws_handler,
+                )
+                await emit_artifact_complete(project_id_str, update_artifact_id, {
+                    "title": "Idea Update",
+                    "status": "complete",
+                })
 
             passed, gaps = await agent.check_confidence(idea_doc)
             logger.info(
@@ -104,7 +190,32 @@ class IdeationChatService:
             }
 
             if not passed:
-                questions = await agent.generate_questions(idea_doc, max_questions=5)
+                # Stream questions generation to WebSocket
+                questions_artifact_id = f"artifact:chat:questions:{project_id_str[:8]}"
+                await emit_artifact_upsert(project_id_str, {
+                    "id": questions_artifact_id,
+                    "phase": "ideation",
+                    "title": "Preparing clarification questions...",
+                    "status": "generating",
+                    "artifact_kind": "text",
+                })
+
+                async def _questions_ws_handler(chunk: str) -> None:
+                    await _emit_stream_preview(
+                        project_id_str,
+                        questions_artifact_id,
+                        "ideation",
+                        "Preparing clarification questions...",
+                        chunk,
+                    )
+
+                questions = await agent.generate_questions(
+                    idea_doc, max_questions=5, stream_handler=_questions_ws_handler,
+                )
+                await emit_artifact_complete(project_id_str, questions_artifact_id, {
+                    "title": "Clarification Questions",
+                    "status": "complete",
+                })
                 question_payload = [q.model_dump() for q in questions]
                 base_context["pending_questions"] = question_payload
                 await orchestrator.update_context(project_id, base_context)
@@ -145,7 +256,32 @@ class IdeationChatService:
                     },
                 )
 
-            brief = await agent.generate_creative_brief(idea_doc)
+            # Stream creative brief generation to WebSocket
+            brief_artifact_id = f"artifact:chat:brief:{project_id_str[:8]}"
+            await emit_artifact_upsert(project_id_str, {
+                "id": brief_artifact_id,
+                "phase": "ideation",
+                "title": "Drafting creative brief...",
+                "status": "generating",
+                "artifact_kind": "text",
+            })
+
+            async def _brief_ws_handler(chunk: str) -> None:
+                await _emit_stream_preview(
+                    project_id_str,
+                    brief_artifact_id,
+                    "ideation",
+                    "Drafting creative brief...",
+                    chunk,
+                )
+
+            brief = await agent.generate_creative_brief(
+                idea_doc, stream_handler=_brief_ws_handler,
+            )
+            await emit_artifact_complete(project_id_str, brief_artifact_id, {
+                "title": "Creative Brief",
+                "status": "complete",
+            })
             logger.info("Ideation: creative brief generated for project %s", project_id_str)
             base_context["creative_brief"] = brief.model_dump()
             base_context["pending_questions"] = []

@@ -57,6 +57,14 @@ export interface ProjectWithDetails extends Project {
     status: string
     current_phase: string
   }
+  master_script?: {
+    characters?: Record<string, { characterId: string; name: string; role: string; description?: string }>
+    locations?: Record<string, unknown>
+    props?: Record<string, unknown>
+    shots?: unknown[]
+    metadata?: Record<string, unknown>
+    style_guide?: Record<string, unknown>
+  }
 }
 
 export const projectService = {
@@ -79,7 +87,22 @@ export const projectService = {
 
   async getProject(id: string): Promise<ProjectWithDetails> {
     const payload = await api.get<Record<string, unknown>>(`/projects/${id}`)
-    return normalizeProject(payload) as ProjectWithDetails
+    const baseProject = normalizeProject(payload)
+    const masterScriptData = payload.master_script as Record<string, unknown> | undefined
+
+    return {
+      ...baseProject,
+      master_script: masterScriptData
+        ? {
+            characters: (masterScriptData.characters as Record<string, { characterId: string; name: string; role: string; description?: string }>) || undefined,
+            locations: (masterScriptData.locations as Record<string, unknown>) || undefined,
+            props: (masterScriptData.props as Record<string, unknown>) || undefined,
+            shots: (masterScriptData.shots as unknown[]) || undefined,
+            metadata: (masterScriptData.metadata as Record<string, unknown>) || undefined,
+            style_guide: (masterScriptData.style_guide as Record<string, unknown>) || undefined,
+          }
+        : undefined,
+    }
   },
 
   async createProject(data: CreateProjectData): Promise<Project> {

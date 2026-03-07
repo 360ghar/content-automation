@@ -349,7 +349,7 @@ class AIProviderService:
                     response = await client.post(url, json=req_payload)
                     response.raise_for_status()
                     return response.json(), response.status_code
-                except httpx.ConnectError as transport_error:
+                except httpx.ConnectError:
                     if attempt >= max_retries:
                         logger.error(
                             "Cannot connect to AI provider after %d retries - url=%s",

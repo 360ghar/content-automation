@@ -4,8 +4,8 @@ import io
 import json
 import logging
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
-from uuid import UUID
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import httpx
@@ -121,18 +121,40 @@ class ProjectExportService:
         if file_url.startswith("http://") or file_url.startswith("https://"):
             return file_url
 
-        # Local file path - convert to storage URL if possible
         if file_url.startswith("file://"):
-            return None  # Can't fetch local files remotely
+            return file_url
 
-        # Relative path - assume it's in storage
+        storage_root = Path(settings.STORAGE_PATH).expanduser()
+        if not storage_root.is_absolute():
+            storage_root = (Path.cwd() / storage_root).resolve()
+        candidate = storage_root / file_url.lstrip("/")
+        if candidate.exists() and candidate.is_file():
+            return f"file://{candidate}"
+
         if settings.STORAGE_URL:
             return f"{settings.STORAGE_URL.rstrip('/')}/{file_url.lstrip('/')}"
 
-        return None
+        return file_url
 
     async def _fetch_file(self, url: str) -> bytes | None:
         """Fetch a file from a URL and return its contents."""
+        if url.startswith("file://"):
+            try:
+                return Path(url.removeprefix("file://")).read_bytes()
+            except Exception as e:
+                logger.warning(f"Error reading local file {url}: {e}")
+                return None
+
+        if not url.startswith("http://") and not url.startswith("https://"):
+            try:
+                storage_root = Path(settings.STORAGE_PATH).expanduser()
+                if not storage_root.is_absolute():
+                    storage_root = (Path.cwd() / storage_root).resolve()
+                return (storage_root / url.lstrip("/")).read_bytes()
+            except Exception as e:
+                logger.warning(f"Error reading storage file {url}: {e}")
+                return None
+
         try:
             response = await self.http_client.get(url, follow_redirects=True)
             if response.status_code == 200:
@@ -151,6 +173,7 @@ class ProjectExportService:
         locations: list[dict[str, Any]],
         props: list[dict[str, Any]],
         pipeline_prompts: list[dict[str, Any]] | None = None,
+        pipeline_context: dict[str, Any] | None = None,
     ) -> io.BytesIO:
         """
         Create a zip file containing all project assets.
@@ -197,6 +220,11 @@ class ProjectExportService:
 
             # Export shots with all prompts
             await self._export_shots(zf, shots, assets, manifest)
+
+            # Export assembly-stage outputs and persisted runtime metadata
+            if pipeline_context:
+                await self._export_assembly_outputs(zf, pipeline_context, manifest)
+                self._export_runtime_logs(zf, pipeline_context, manifest)
 
             # Export QC reports
             self._export_qc_reports(zf, assets, shots, manifest)
@@ -346,9 +374,10 @@ class ProjectExportService:
                 elif asset_type == "start_frame":
                     type_folder = "start_frames"
                     name = "start_frame"
-                elif asset_type in ("dialogue", "music", "sfx"):
-                    type_folder = f"audio/{asset_type}"
-                    name = asset_type
+                elif asset_type in ("dialogue", "music", "sfx", "audio_dialogue", "audio_music", "audio_sfx"):
+                    normalized_audio_type = asset_type.removeprefix("audio_")
+                    type_folder = f"audio/{normalized_audio_type}"
+                    name = normalized_audio_type
                 else:
                     type_folder = "other"
                     name = "asset"
@@ -377,7 +406,7 @@ class ProjectExportService:
                     if file_data:
                         # Determine extension
                         url_lower = file_url.lower()
-                        if asset_type in ("dialogue", "music", "sfx"):
+                        if asset_type in ("dialogue", "music", "sfx", "audio_dialogue", "audio_music", "audio_sfx"):
                             ext = "mp3" if "mp3" in url_lower else "wav"
                             file_path = f"{type_folder}/{base_filename}.{ext}"
                         elif "png" in url_lower:
@@ -418,6 +447,16 @@ class ProjectExportService:
         """Export shots including all prompts, frames, and videos."""
         # Create asset lookup by ID
         asset_map = {str(a.get("id")): a for a in assets}
+        start_frame_by_shot = {
+            str(a.get("metadata", {}).get("shot_id") or ""): a
+            for a in assets
+            if a.get("asset_type") == "start_frame"
+        }
+        video_by_shot = {
+            str(a.get("metadata", {}).get("shot_id") or ""): a
+            for a in assets
+            if a.get("asset_type") in {"video_clip", "video"}
+        }
 
         for idx, shot in enumerate(shots, 1):
             try:
@@ -490,6 +529,8 @@ class ProjectExportService:
                 start_frame_id = shot.get("start_frame_id")
                 if start_frame_id:
                     start_frame_asset = asset_map.get(str(start_frame_id))
+                    if not start_frame_asset:
+                        start_frame_asset = start_frame_by_shot.get(str(shot.get("shot_id") or ""))
                     if start_frame_asset:
                         start_frame_url = self._resolve_file_url(start_frame_asset.get("file_url"))
                         if start_frame_url:
@@ -515,6 +556,8 @@ class ProjectExportService:
                 video_url = None
                 if video_clip_id:
                     video_asset = asset_map.get(str(video_clip_id))
+                    if not video_asset:
+                        video_asset = video_by_shot.get(str(shot.get("shot_id") or ""))
                     if video_asset:
                         video_url = self._resolve_file_url(video_asset.get("file_url"))
                 if not video_url:
@@ -542,6 +585,66 @@ class ProjectExportService:
                     "reason": str(e),
                     "type": "shot",
                 })
+
+    async def _export_assembly_outputs(
+        self,
+        zf: ZipFile,
+        pipeline_context: dict[str, Any],
+        manifest: dict[str, Any],
+    ) -> None:
+        for export_key in ("assembled_video", "color_graded_video", "final_export"):
+            export_data = pipeline_context.get(export_key)
+            if not isinstance(export_data, dict):
+                continue
+
+            file_url = self._resolve_file_url(
+                str(export_data.get("storage_path") or export_data.get("url") or "")
+            )
+            if not file_url:
+                continue
+
+            file_data = await self._fetch_file(file_url)
+            if not file_data:
+                manifest["items"].append(
+                    {
+                        "path": f"exports/{export_key}.mp4",
+                        "status": "missing",
+                        "reason": "fetch_failed",
+                        "type": "media",
+                    }
+                )
+                continue
+
+            resolved_suffix = Path(file_url.replace("file://", "")).suffix or ".mp4"
+            export_path = f"exports/{export_key}{resolved_suffix}"
+            zf.writestr(export_path, file_data)
+            manifest["items"].append(
+                {
+                    "path": export_path,
+                    "status": "included",
+                    "type": "media",
+                }
+            )
+
+    def _export_runtime_logs(
+        self,
+        zf: ZipFile,
+        pipeline_context: dict[str, Any],
+        manifest: dict[str, Any],
+    ) -> None:
+        for log_key in ("live_generations", "artifacts", "audit_log", "prompt_versions", "generation_attempts"):
+            value = pipeline_context.get(log_key)
+            if value in (None, {}, []):
+                continue
+            path = f"logs/{log_key}.json"
+            zf.writestr(path, json.dumps(value, indent=2))
+            manifest["items"].append(
+                {
+                    "path": path,
+                    "status": "included",
+                    "type": "log",
+                }
+            )
 
     def _export_qc_reports(
         self,

@@ -7,6 +7,7 @@ interface UseAuthReturn {
   isLoading: boolean
   isAuthenticated: boolean
   error: string | null
+  errorCode: string | null
   login: (email: string, password: string) => Promise<void>
   signup: (email: string, password: string, fullName: string) => Promise<boolean>
   logout: () => Promise<void>
@@ -22,6 +23,7 @@ const useAuth = (): UseAuthReturn => {
     isLoading,
     isAuthenticated,
     error,
+    errorCode,
     login,
     signup,
     logout,
@@ -36,6 +38,7 @@ const useAuth = (): UseAuthReturn => {
     isLoading,
     isAuthenticated,
     error,
+    errorCode,
     login,
     signup,
     logout,

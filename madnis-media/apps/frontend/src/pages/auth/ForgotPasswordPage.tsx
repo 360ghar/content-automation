@@ -7,26 +7,30 @@ import { Input } from '../../components/ui/Input'
 
 const ForgotPasswordPage: React.FC = () => {
   const [email, setEmail] = useState('')
-  const [error, setError] = useState<string>()
+  const [validationError, setValidationError] = useState<string>()
   const [submitted, setSubmitted] = useState(false)
 
-  const { resetPassword, isLoading } = useAuthStore()
+  const { resetPassword, isLoading, error, clearError } = useAuthStore()
 
   const validateForm = () => {
     if (!email) {
-      setError('Email is required')
+      setValidationError('Email is required')
+      clearError()
       return false
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      setError('Please enter a valid email')
+      setValidationError('Please enter a valid email')
+      clearError()
       return false
     }
-    setError(undefined)
+    setValidationError(undefined)
+    clearError()
     return true
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    clearError()
 
     if (!validateForm()) return
 
@@ -34,7 +38,7 @@ const ForgotPasswordPage: React.FC = () => {
       await resetPassword(email)
       setSubmitted(true)
     } catch {
-      setError('Failed to send reset email. Please try again.')
+      // Error state is handled in the auth store.
     }
   }
 
@@ -91,9 +95,11 @@ const ForgotPasswordPage: React.FC = () => {
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-5">
-        {error && (
+        {(validationError || error) && (
           <div className="p-3 rounded-xl bg-error-50 dark:bg-error-900/20 border border-error-200 dark:border-error-800">
-            <p className="text-sm text-error-600 dark:text-error-400">{error}</p>
+            <p className="text-sm text-error-600 dark:text-error-400">
+              {validationError || error}
+            </p>
           </div>
         )}
 
@@ -104,9 +110,10 @@ const ForgotPasswordPage: React.FC = () => {
           value={email}
           onChange={(e) => {
             setEmail(e.target.value)
-            setError(undefined)
+            setValidationError(undefined)
+            clearError()
           }}
-          error={error}
+          error={validationError}
           leftIcon={<Mail className="h-5 w-5" />}
           autoComplete="email"
         />

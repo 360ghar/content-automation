@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 from uuid import UUID, uuid4
@@ -18,8 +18,14 @@ class BaseModel(PydanticBaseModel):
 
 
 class TimestampMixin(BaseModel):
-    created_at: datetime = Field(default_factory=datetime.utcnow, description="Timestamp when this record was created")
-    updated_at: datetime = Field(default_factory=datetime.utcnow, description="Timestamp when this record was last updated")
+    created_at: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        description="Timestamp when this record was created",
+    )
+    updated_at: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        description="Timestamp when this record was last updated",
+    )
 
 
 class IDMixin(BaseModel):
@@ -37,6 +43,8 @@ class ProjectStatus(str, Enum):
     video_generation = "video_generation"
     audio_production = "audio_production"
     assembly = "assembly"
+    paused = "paused"
+    cancelled = "cancelled"
     completed = "completed"
     archived = "archived"
     failed = "failed"
@@ -96,6 +104,7 @@ class GenerationStatus(str, Enum):
     """Status of an asset or shot in the generation pipeline.
 
     - pending: Waiting to be processed
+    - pending_approval: Waiting for human approval at a checkpoint
     - running: Currently being processed
     - paused: Processing paused
     - generating: Asset is being generated
@@ -105,10 +114,12 @@ class GenerationStatus(str, Enum):
     - approved: Reviewed and approved
     - rejected: Reviewed and rejected
     - regenerating: Being regenerated after rejection
+    - cancelled: Cancelled before completion
     - failed: Processing failed
     """
 
     pending = "pending"
+    pending_approval = "pending_approval"
     running = "running"
     paused = "paused"
     generating = "generating"
@@ -118,6 +129,7 @@ class GenerationStatus(str, Enum):
     approved = "approved"
     rejected = "rejected"
     regenerating = "regenerating"
+    cancelled = "cancelled"
     failed = "failed"
 
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
@@ -318,8 +318,8 @@ async def create_subscription(
         "user_id": str(user_id),
         "plan_id": str(plan_uuid),
         "status": "active",
-        "current_period_start": "now()",
-        "current_period_end": "now() + interval '1 month'",
+        "current_period_start": datetime.now(timezone.utc).isoformat(),
+        "current_period_end": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat(),
     }
 
     subscription = await sub_repo.create(subscription_data)
@@ -335,6 +335,7 @@ async def update_subscription(
     request: UpdateSubscriptionRequest,
     user_id: CurrentUserId,
     sub_repo: SubscriptionRepository = Depends(get_subscription_repository),
+    plan_repo: SubscriptionPlanRepository = Depends(get_subscription_plan_repository),
 ) -> SubscriptionResponse:
     """Update the current user's subscription."""
     logger.info("Updating subscription", extra={"user_id": str(user_id)})
@@ -369,6 +370,16 @@ async def update_subscription(
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Invalid plan_id format",
+            )
+        target_plan = await plan_repo.get_by_id(plan_uuid)
+        if not target_plan:
+            logger.warning(
+                "Subscription update rejected: plan not found",
+                extra={"user_id": str(user_id), "plan_id": str(plan_uuid)},
+            )
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Plan not found",
             )
         subscription = await sub_repo.update(subscription_id, {"plan_id": str(plan_uuid)})
 
@@ -587,26 +598,26 @@ async def get_usage_stats(
 
     projects_count = await project_repo.count({"user_id": str(user_id)})
 
-    storage_used_bytes = 0
     projects = await project_repo.get_by_user(user_id, limit=1000, offset=0)
     logger.debug("Calculating storage usage", extra={"projects_count": len(projects)})
+    project_uuids: list[UUID] = []
     for project in projects:
         project_id_raw = project.get("id")
         if not project_id_raw:
             continue
-
         try:
-            project_uuid = UUID(str(project_id_raw))
+            project_uuids.append(UUID(str(project_id_raw)))
         except ValueError:
             continue
 
-        for asset in await asset_repo.get_by_project(project_uuid):
-            metadata = asset.get("metadata") or {}
-            file_size = metadata.get("file_size") or asset.get("file_size") or 0
-            try:
-                storage_used_bytes += int(file_size)
-            except (TypeError, ValueError):
-                continue
+    storage_used_bytes = 0
+    for asset in await asset_repo.get_by_projects(project_uuids):
+        metadata = asset.get("metadata") or {}
+        file_size = metadata.get("file_size") or asset.get("file_size") or 0
+        try:
+            storage_used_bytes += int(file_size)
+        except (TypeError, ValueError):
+            continue
 
     now = datetime.now(timezone.utc)
     monthly_spend = 0
@@ -676,23 +687,24 @@ async def get_api_access(
     projects = await project_repo.get_by_user(user_id, limit=1000, offset=0)
     projects_count = len(projects)
 
-    storage_used_bytes = 0
+    project_uuids: list[UUID] = []
     for project in projects:
         project_id_raw = project.get("id")
         if not project_id_raw:
             continue
         try:
-            project_uuid = UUID(str(project_id_raw))
+            project_uuids.append(UUID(str(project_id_raw)))
         except ValueError:
             continue
 
-        for asset in await asset_repo.get_by_project(project_uuid):
-            metadata = asset.get("metadata") or {}
-            file_size = metadata.get("file_size") or asset.get("file_size") or 0
-            try:
-                storage_used_bytes += int(file_size)
-            except (TypeError, ValueError):
-                continue
+    storage_used_bytes = 0
+    for asset in await asset_repo.get_by_projects(project_uuids):
+        metadata = asset.get("metadata") or {}
+        file_size = metadata.get("file_size") or asset.get("file_size") or 0
+        try:
+            storage_used_bytes += int(file_size)
+        except (TypeError, ValueError):
+            continue
 
     storage_limit_gb = limits.get("storage_gb", 5)
     storage_limit_bytes = (

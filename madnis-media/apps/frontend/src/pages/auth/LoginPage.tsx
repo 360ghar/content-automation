@@ -6,11 +6,6 @@ import { Button } from '../../components/ui/Button'
 import { Input } from '../../components/ui/Input'
 import { Checkbox } from '../../components/ui/Checkbox'
 
-interface ApiError extends Error {
-  code?: string
-  details?: Record<string, unknown>
-}
-
 const LoginPage: React.FC = () => {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -20,15 +15,15 @@ const LoginPage: React.FC = () => {
   const [resendSuccess, setResendSuccess] = useState(false)
   const [resendLoading, setResendLoading] = useState(false)
 
-  const { login, resendConfirmation, isLoading, error, setError } = useAuthStore()
+  const { login, resendConfirmation, isLoading, error, errorCode, setError, setErrorCode } =
+    useAuthStore()
   const navigate = useNavigate()
   const location = useLocation()
 
   const from = (location.state as { from?: { pathname: string } })?.from?.pathname || '/dashboard'
 
   // Check if the current error is an email not confirmed error
-  const isEmailNotConfirmed = (error as string | undefined)?.toLowerCase().includes('email not verified') ||
-    (error as string | undefined)?.toLowerCase().includes('email_not_confirmed')
+  const isEmailNotConfirmed = errorCode === 'AUTH_EMAIL_NOT_CONFIRMED'
 
   const validateForm = () => {
     const newErrors: { email?: string; password?: string } = {}
@@ -52,6 +47,7 @@ const LoginPage: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setError(null)
+    setErrorCode(null)
     setResendSuccess(false)
 
     if (!validateForm()) return
@@ -59,13 +55,8 @@ const LoginPage: React.FC = () => {
     try {
       await login(email, password)
       navigate(from, { replace: true })
-    } catch (err) {
+    } catch {
       // Error is set in the store
-      // Check if we need to handle email not confirmed
-      const apiError = err as ApiError
-      if (apiError.code === 'EMAIL_NOT_CONFIRMED') {
-        // Error message already set by store, UI will show resend option
-      }
     }
   }
 

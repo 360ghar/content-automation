@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import UUID
 
@@ -16,6 +17,8 @@ from app.models import (
 )
 
 logger = logging.getLogger(__name__)
+StreamHandler = Callable[[str], Awaitable[None]]
+PreviewFormatter = Callable[[Any], str | None]
 
 
 class ScriptGenerationState(BaseModel):
@@ -74,7 +77,92 @@ class ScriptAgent:
             retries=2,
         )
 
-    async def generate_structure(self, brief: CreativeBrief) -> MasterScript:
+    async def _run_streamed_output(
+        self,
+        agent: Agent,
+        prompt: str,
+        *,
+        stream_handler: StreamHandler | None = None,
+        text_stream: bool = False,
+        preview_formatter: PreviewFormatter | None = None,
+    ) -> Any:
+        if stream_handler is None:
+            result = await asyncio.wait_for(
+                agent.run(prompt),
+                timeout=settings.AI_AGENT_CALL_TIMEOUT,
+            )
+            return result.output
+
+        async def _execute() -> Any:
+            async with agent.run_stream(prompt) as result:
+                if text_stream:
+                    async for chunk in result.stream_text(delta=True):
+                        if chunk:
+                            await stream_handler(chunk)
+                else:
+                    format_preview = preview_formatter or self._string_preview
+                    last_preview: str | None = None
+                    async for output in result.stream_output():
+                        preview = format_preview(output)
+                        if preview and preview != last_preview:
+                            await stream_handler(preview)
+                            last_preview = preview
+                return await result.get_output()
+
+        return await asyncio.wait_for(
+            _execute(),
+            timeout=settings.AI_AGENT_CALL_TIMEOUT,
+        )
+
+    @staticmethod
+    def _value(data: Any, key: str, default: Any = None) -> Any:
+        if isinstance(data, dict):
+            return data.get(key, default)
+        return getattr(data, key, default)
+
+    @classmethod
+    def _string_preview(cls, value: Any) -> str | None:
+        text = str(value or "").strip()
+        return text or None
+
+    @classmethod
+    def _format_master_script_preview(cls, value: Any) -> str | None:
+        metadata = cls._value(value, "metadata")
+        title = str(cls._value(metadata, "title") or "").strip()
+        shots = cls._value(value, "shots")
+        characters = cls._value(value, "characters")
+        locations = cls._value(value, "locations")
+
+        lines = [title] if title else []
+        if isinstance(shots, list):
+            lines.append(f"Shots: {len(shots)}")
+        if isinstance(characters, dict):
+            lines.append(f"Characters: {len(characters)}")
+        if isinstance(locations, dict):
+            lines.append(f"Locations: {len(locations)}")
+
+        return "\n".join(lines) if lines else None
+
+    @classmethod
+    def _format_shot_sequence_preview(cls, value: Any) -> str | None:
+        if not isinstance(value, list):
+            return "Refining shot details..."
+
+        lines = [f"Detailed shots: {len(value)}"]
+        for shot in value[:3]:
+            shot_id = str(cls._value(shot, "shot_id") or "").strip()
+            action = str(cls._value(shot, "action_description") or "").strip()
+            shot_label = action or shot_id
+            if shot_label:
+                lines.append(shot_label)
+
+        return "\n".join(lines) if lines else None
+
+    async def generate_structure(
+        self,
+        brief: CreativeBrief,
+        stream_handler: StreamHandler | None = None,
+    ) -> MasterScript:
         logger.info(
             "Starting script structure generation",
             extra={"title": brief.title, "target_duration": brief.target_duration},
@@ -116,15 +204,27 @@ CRITICAL ID REQUIREMENTS:
 - The characters dictionary key MUST match the character_id field
 - Shots MUST reference these exact character_id values in characters_present
 - Generate location_id and prop_id as lowercase snake_case from names (e.g., "Dark Forest" -> "dark_forest")
-- All shots must have shot_id, shot_type, duration_seconds (> 0), and order_index (>= 0)"""
+- All shots must have shot_id, shot_type, duration_seconds (> 0), and order_index (>= 0)
+
+CHARACTER DEFINITION REQUIREMENTS (for visual consistency):
+For each CharacterDefinition, populate ALL fields with specific details:
+- demographics: age (e.g., "25", "elderly"), gender, ethnicity, body_type
+- facial_features: skin_tone, eye_color, eye_shape, nose_type, jawline, distinguishing_features (list of unique marks)
+- hair: color, texture, length, style, accessories
+- default_costume: description (overall look) and items (list of clothing pieces)
+- voice_profile: pitch, warmth, accent, pace, emotion
+- personality_traits: list of 3-5 key personality descriptors
+
+The more visual detail you provide, the better the character images will match across all shots."""
 
         try:
             logger.debug("Calling AI for script structure generation", extra={"prompt_len": len(prompt)})
-            result = await asyncio.wait_for(
-                self.structure_agent.run(prompt),
-                timeout=settings.AI_AGENT_CALL_TIMEOUT,
+            master_script = await self._run_streamed_output(
+                self.structure_agent,
+                prompt,
+                stream_handler=stream_handler,
+                preview_formatter=self._format_master_script_preview,
             )
-            master_script = result.output
             logger.info(
                 "Script structure generated successfully",
                 extra={
@@ -148,7 +248,7 @@ CRITICAL ID REQUIREMENTS:
                     extra={
                         "field": ".".join(str(p) for p in error.get("loc", [])),
                         "error_type": error.get("type"),
-                        "message": error.get("msg"),
+                        "error_msg": error.get("msg"),
                         "received": repr(error.get("input"))[:500],  # Truncate large values
                     },
                 )
@@ -160,7 +260,11 @@ CRITICAL ID REQUIREMENTS:
             )
             raise
 
-    async def expand_shots(self, master_script: MasterScript) -> MasterScript:
+    async def expand_shots(
+        self,
+        master_script: MasterScript,
+        stream_handler: StreamHandler | None = None,
+    ) -> MasterScript:
         logger.info(
             "Starting shot expansion",
             extra={
@@ -168,14 +272,16 @@ CRITICAL ID REQUIREMENTS:
                 "shot_count": len(master_script.shots),
             },
         )
-        expanded_shots: list[ShotDefinition] = []
 
-        for i, shot in enumerate(master_script.shots):
-            logger.debug(
-                f"Expanding shot {i + 1}/{len(master_script.shots)}",
-                extra={"shot_id": shot.shot_id, "shot_type": shot.shot_type},
-            )
-            prompt = f"""Expand this high-level shot into detailed shot sequence.
+        sem = asyncio.Semaphore(settings.PIPELINE_SHOT_EXPANSION_CONCURRENCY)
+
+        async def expand_one(i: int, shot: ShotDefinition) -> list[ShotDefinition]:
+            async with sem:
+                logger.debug(
+                    f"Expanding shot {i + 1}/{len(master_script.shots)}",
+                    extra={"shot_id": shot.shot_id, "shot_type": shot.shot_type},
+                )
+                prompt = f"""Expand this high-level shot into detailed shot sequence.
 
 Master Script Context:
 - Title: {master_script.metadata.title}
@@ -201,43 +307,52 @@ Generate 1-3 detailed shots that:
 
 Return a list of ShotDefinition objects."""
 
-            try:
-                result = await asyncio.wait_for(
-                    self.shot_agent.run(prompt),
-                    timeout=settings.AI_AGENT_CALL_TIMEOUT,
-                )
-                expanded_count = len(result.output)
-                expanded_shots.extend(result.output)
-                logger.debug(
-                    f"Shot {i + 1}/{len(master_script.shots)} expanded into {expanded_count} shots",
-                    extra={"shot_id": shot.shot_id, "expanded_count": expanded_count},
-                )
-            except asyncio.TimeoutError:
-                logger.error(
-                    "Shot expansion timed out",
-                    extra={"shot_id": shot.shot_id, "timeout": settings.AI_AGENT_CALL_TIMEOUT},
-                )
-                raise
-            except ValidationError as e:
-                # Log detailed validation errors
-                for error in e.errors():
-                    logger.error(
-                        "Shot expansion validation error",
-                        extra={
-                            "shot_id": shot.shot_id,
-                            "field": ".".join(str(p) for p in error.get("loc", [])),
-                            "error_type": error.get("type"),
-                            "message": error.get("msg"),
-                            "received": repr(error.get("input"))[:500],
-                        },
+                try:
+                    expanded_output = await self._run_streamed_output(
+                        self.shot_agent,
+                        prompt,
+                        stream_handler=stream_handler,
+                        preview_formatter=self._format_shot_sequence_preview,
                     )
-                raise
-            except Exception as e:
-                logger.exception(
-                    "Shot expansion failed",
-                    extra={"shot_id": shot.shot_id, "error_type": type(e).__name__},
-                )
-                raise
+                    expanded_count = len(expanded_output)
+                    logger.debug(
+                        f"Shot {i + 1}/{len(master_script.shots)} expanded into {expanded_count} shots",
+                        extra={"shot_id": shot.shot_id, "expanded_count": expanded_count},
+                    )
+                    return expanded_output
+                except asyncio.TimeoutError:
+                    logger.error(
+                        "Shot expansion timed out",
+                        extra={"shot_id": shot.shot_id, "timeout": settings.AI_AGENT_CALL_TIMEOUT},
+                    )
+                    raise
+                except ValidationError as e:
+                    for error in e.errors():
+                        logger.error(
+                            "Shot expansion validation error",
+                            extra={
+                                "shot_id": shot.shot_id,
+                                "field": ".".join(str(p) for p in error.get("loc", [])),
+                                "error_type": error.get("type"),
+                                "error_msg": error.get("msg"),
+                                "received": repr(error.get("input"))[:500],
+                            },
+                        )
+                    raise
+                except Exception as e:
+                    logger.exception(
+                        "Shot expansion failed",
+                        extra={"shot_id": shot.shot_id, "error_type": type(e).__name__},
+                    )
+                    raise
+
+        results = await asyncio.gather(
+            *[expand_one(i, shot) for i, shot in enumerate(master_script.shots)]
+        )
+
+        expanded_shots: list[ShotDefinition] = []
+        for shot_list in results:
+            expanded_shots.extend(shot_list)
 
         master_script.shots = expanded_shots
         logger.info(
@@ -367,7 +482,7 @@ Return the complete corrected MasterScript."""
                     extra={
                         "field": ".".join(str(p) for p in error.get("loc", [])),
                         "error_type": error.get("type"),
-                        "message": error.get("msg"),
+                        "error_msg": error.get("msg"),
                         "received": repr(error.get("input"))[:500],
                     },
                 )

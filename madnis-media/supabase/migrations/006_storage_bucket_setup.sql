@@ -22,17 +22,24 @@ ON CONFLICT (id) DO NOTHING;
 -- ============================================================================
 
 -- Allow public read access to assets (they're generated content for videos)
+DROP POLICY IF EXISTS "Public read access for assets bucket" ON storage.objects;
 CREATE POLICY "Public read access for assets bucket"
     ON storage.objects FOR SELECT
     USING (bucket_id = 'assets');
 
--- Allow authenticated users to upload to their own project folders
+-- Allow authenticated users to upload only inside projects they own.
+-- Expected object key format: <project_id>/<asset_type>/<filename>
+DROP POLICY IF EXISTS "Users can upload to own project folders" ON storage.objects;
 CREATE POLICY "Users can upload to own project folders"
     ON storage.objects FOR INSERT
     WITH CHECK (
         bucket_id = 'assets'
         AND auth.role() = 'authenticated'
-        -- Allow uploads to any path for now; backend enforces project ownership
+        AND EXISTS (
+            SELECT 1 FROM projects
+            WHERE projects.id::text = split_part(storage.objects.name, '/', 1)
+            AND projects.user_id = auth.uid()
+        )
     );
 
 -- Allow service role full access (bypasses RLS, but explicit policy for clarity)
@@ -42,31 +49,52 @@ CREATE POLICY "Users can upload to own project folders"
 --     USING (auth.jwt() ->> 'role' = 'service_role');
 
 -- Allow users to update their own uploads
+DROP POLICY IF EXISTS "Users can update own uploads" ON storage.objects;
 CREATE POLICY "Users can update own uploads"
     ON storage.objects FOR UPDATE
     USING (
         bucket_id = 'assets'
         AND auth.role() = 'authenticated'
+        AND EXISTS (
+            SELECT 1 FROM projects
+            WHERE projects.id::text = split_part(storage.objects.name, '/', 1)
+            AND projects.user_id = auth.uid()
+        )
+    )
+    WITH CHECK (
+        bucket_id = 'assets'
+        AND auth.role() = 'authenticated'
+        AND EXISTS (
+            SELECT 1 FROM projects
+            WHERE projects.id::text = split_part(storage.objects.name, '/', 1)
+            AND projects.user_id = auth.uid()
+        )
     );
 
 -- Allow users to delete their own uploads
+DROP POLICY IF EXISTS "Users can delete own uploads" ON storage.objects;
 CREATE POLICY "Users can delete own uploads"
     ON storage.objects FOR DELETE
     USING (
         bucket_id = 'assets'
         AND auth.role() = 'authenticated'
+        AND EXISTS (
+            SELECT 1 FROM projects
+            WHERE projects.id::text = split_part(storage.objects.name, '/', 1)
+            AND projects.user_id = auth.uid()
+        )
     );
 
 -- ============================================================================
 -- ASSETS TABLE RLS POLICY UPDATE
 -- ============================================================================
 
--- Add policy for service role to insert assets (for pipeline operations)
--- This allows the backend service role to create asset records during pipeline
+-- Remove permissive policy and scope asset table management to service role only.
+DROP POLICY IF EXISTS "Service role can manage all assets" ON assets;
 CREATE POLICY "Service role can manage all assets"
     ON assets FOR ALL
-    USING (true)
-    WITH CHECK (true);
+    USING ((auth.jwt() ->> 'role') = 'service_role')
+    WITH CHECK ((auth.jwt() ->> 'role') = 'service_role');
 
 -- Note: The above policy is permissive because:
 -- 1. The service role already bypasses RLS by default

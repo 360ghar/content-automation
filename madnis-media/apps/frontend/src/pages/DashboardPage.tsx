@@ -1,7 +1,6 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useState, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useProjectStore } from '../stores/projectStore'
-import { useBillingStore } from '../stores/billingStore'
+import { useProjects, useUsageStats, useCreateProject, useDeleteProject } from '../hooks'
 import { Tabs } from '../components/ui/Tabs'
 import { ProjectStatus } from '@madnis-media/shared'
 import {
@@ -19,25 +18,21 @@ const filterTabs = [
 
 export function DashboardPage() {
   const navigate = useNavigate()
-  const {
-    projects,
-    isLoading,
-    fetchProjects,
-    deleteProject,
-    createProject,
-    getFilteredProjects,
-    statusFilter,
-    setStatusFilter,
-  } = useProjectStore()
-  const { usageStats, fetchUsageStats } = useBillingStore()
+  const { data: projects = [], isLoading } = useProjects()
+  const { data: usageStats } = useUsageStats()
+  const createProjectMutation = useCreateProject()
+  const deleteProjectMutation = useDeleteProject()
   const [isModalOpen, setIsModalOpen] = useState(false)
+  const [statusFilter, setStatusFilter] = useState<ProjectStatus | null>(null)
+  const [searchQuery, setSearchQuery] = useState('')
 
-  useEffect(() => {
-    fetchProjects()
-    fetchUsageStats()
-  }, [fetchProjects, fetchUsageStats])
-
-  const filteredProjects = getFilteredProjects()
+  const filteredProjects = projects.filter((project) => {
+    const matchesStatus = !statusFilter || project.status === statusFilter
+    const matchesSearch = !searchQuery ||
+      project.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (project.description?.toLowerCase().includes(searchQuery.toLowerCase()) ?? false)
+    return matchesStatus && matchesSearch
+  })
 
   const handleNewProject = () => {
     setIsModalOpen(true)
@@ -47,19 +42,19 @@ export function DashboardPage() {
     async (id: string) => {
       if (window.confirm('Are you sure you want to delete this project?')) {
         try {
-          await deleteProject(id)
+          await deleteProjectMutation.mutateAsync(id)
         } catch (error) {
           console.error('Failed to delete project:', error)
         }
       }
     },
-    [deleteProject]
+    [deleteProjectMutation]
   )
 
   const handleDuplicateProject = useCallback(
     async (project: { name: string; description: string | null }) => {
       try {
-        const newProject = await createProject({
+        const newProject = await createProjectMutation.mutateAsync({
           name: `${project.name} (Copy)`,
           description: project.description || undefined,
         })
@@ -68,11 +63,15 @@ export function DashboardPage() {
         console.error('Failed to duplicate project:', error)
       }
     },
-    [createProject, navigate]
+    [createProjectMutation, navigate]
   )
 
   const handleTabChange = (value: string) => {
     setStatusFilter(value === 'all' ? null : (value as ProjectStatus))
+  }
+
+  const handleSearch = (query: string) => {
+    setSearchQuery(query)
   }
 
   return (
@@ -94,6 +93,15 @@ export function DashboardPage() {
               >
                 <div />
               </Tabs>
+            </div>
+            <div className="mb-4">
+              <input
+                type="text"
+                placeholder="Search projects..."
+                value={searchQuery}
+                onChange={(e) => handleSearch(e.target.value)}
+                className="px-4 py-2 border border-surface-300 dark:border-surface-700 rounded-lg bg-white dark:bg-surface-800 text-surface-900 dark:text-surface-100"
+              />
             </div>
 
             <ProjectGrid

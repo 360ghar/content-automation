@@ -14,7 +14,7 @@ const ResetPasswordPage: React.FC = () => {
   const [errors, setErrors] = useState<{ password?: string; confirmPassword?: string }>()
   const [success, setSuccess] = useState(false)
 
-  const { isLoading, error, setError, setLoading } = useAuthStore()
+  const { isLoading, error, setError, setErrorCode, setLoading } = useAuthStore()
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
 
@@ -48,6 +48,7 @@ const ResetPasswordPage: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setError(null)
+    setErrorCode(null)
 
     if (!validateForm()) return
 

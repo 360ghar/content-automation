@@ -1,12 +1,12 @@
 import logging
+from collections.abc import Iterator
 from datetime import datetime
-from io import BytesIO
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.api.deps import CurrentUserId
@@ -15,7 +15,6 @@ from app.core.config import settings
 from app.db import (
     AssetRepository,
     ExportRepository,
-    PipelinePromptRepository,
     ProjectRepository,
     ShotRepository,
     get_asset_repository,
@@ -25,6 +24,7 @@ from app.db import (
     get_shot_repository,
 )
 from app.models import GenerationStatus
+from app.pipeline.orchestrator import get_pipeline_orchestrator
 from app.services.project_export_service import get_export_service
 
 router = APIRouter()
@@ -56,11 +56,20 @@ class MessageResponse(BaseModel):
     data: dict[str, Any] = Field(default_factory=dict)
 
 
+def _normalize_export_status(status_value: Any) -> GenerationStatus:
+    raw_status = str(status_value or "").strip().lower()
+    try:
+        return GenerationStatus(raw_status)
+    except ValueError:
+        logger.warning("Unknown export status value received", extra={"status": raw_status})
+        return GenerationStatus.failed
+
+
 def _to_export_status_response(export_job: dict[str, Any]) -> ExportStatusResponse:
     return ExportStatusResponse(
         id=UUID(str(export_job["id"])),
         project_id=UUID(str(export_job["project_id"])),
-        status=GenerationStatus(export_job["status"]),
+        status=_normalize_export_status(export_job.get("status")),
         progress=float(export_job.get("progress") or 0.0),
         format=export_job.get("format") or "mp4",
         resolution=export_job.get("resolution") or "1080p",
@@ -83,6 +92,15 @@ def _resolve_download_path(file_url: str) -> Path | None:
 
     if file_path.exists() and file_path.is_file():
         return file_path
+    return None
+
+
+def _context_output_url(context: dict[str, Any], export_key: str) -> str | None:
+    candidate = context.get(export_key)
+    if isinstance(candidate, str):
+        return candidate
+    if isinstance(candidate, dict):
+        return candidate.get("url") or candidate.get("storage_path")
     return None
 
 
@@ -134,6 +152,41 @@ async def start_export(
         format=request.format,
         resolution=request.resolution,
     )
+    export_id = UUID(str(export_data["id"]))
+
+    try:
+        pipeline_context = await get_pipeline_orchestrator().get_context(project_id)
+        output_url = (
+            _context_output_url(pipeline_context, "final_export")
+            or _context_output_url(pipeline_context, "color_graded_video")
+            or _context_output_url(pipeline_context, "assembled_video")
+        )
+        if output_url and hasattr(export_repo, "update"):
+            export_data = await export_repo.update(
+                export_id,
+                {
+                    "status": GenerationStatus.complete.value,
+                    "progress": 1.0,
+                    "output_url": output_url,
+                    "error_message": None,
+                    "format": request.format,
+                    "resolution": request.resolution,
+                },
+            )
+    except Exception as e:
+        logger.exception(
+            "Failed to bind export job to existing output",
+            extra={"project_id": str(project_id), "export_id": str(export_id)},
+        )
+        if hasattr(export_repo, "update"):
+            export_data = await export_repo.update(
+                export_id,
+                {
+                    "status": GenerationStatus.failed.value,
+                    "progress": 0.0,
+                    "error_message": str(e),
+                },
+            )
     logger.info(
         "Export job created",
         extra={"export_id": str(export_data.get("id")), "project_id": str(project_id)},
@@ -296,6 +349,7 @@ async def export_all_project_assets(
 
     # Fetch pipeline prompts (all intermediate prompts from all phases)
     pipeline_prompts = await _fetch_pipeline_prompts(project_id)
+    pipeline_context = await get_pipeline_orchestrator().get_context(project_id)
 
     # Create the export
     export_service = get_export_service()
@@ -308,6 +362,7 @@ async def export_all_project_assets(
             locations=locations,
             props=props,
             pipeline_prompts=pipeline_prompts,
+            pipeline_context=pipeline_context,
         )
     except Exception as e:
         logger.exception(
@@ -331,8 +386,16 @@ async def export_all_project_assets(
         extra={"project_id": str(project_id), "export_filename": filename},
     )
 
-    return Response(
-        content=zip_buffer.getvalue(),
+    def _iter_zip_chunks(chunk_size: int = 1024 * 1024) -> Iterator[bytes]:
+        zip_buffer.seek(0)
+        while True:
+            chunk = zip_buffer.read(chunk_size)
+            if not chunk:
+                break
+            yield chunk
+
+    return StreamingResponse(
+        _iter_zip_chunks(),
         media_type="application/zip",
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',

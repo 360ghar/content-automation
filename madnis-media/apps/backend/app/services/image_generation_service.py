@@ -593,13 +593,20 @@ Technical requirements:
             file_options={"content-type": "image/png"},
         )
 
-        # Get public URL
-        public_url = storage_bucket.get_public_url(filename)
+        signed_payload = storage_bucket.create_signed_url(
+            filename,
+            60 * 60 * 24 * 365,  # 1 year
+        )
+        signed_url = None
+        if isinstance(signed_payload, dict):
+            signed_url = signed_payload.get("signedURL") or signed_payload.get("signed_url")
 
-        generated.image_url = public_url
+        generated.image_url = (
+            str(signed_url) if isinstance(signed_url, str) and signed_url else storage_bucket.get_public_url(filename)
+        )
         generated.storage_path = filename
 
-        logger.info("Image uploaded successfully - url=%s", public_url)
+        logger.info("Image uploaded successfully - url=%s", generated.image_url)
 
         return generated
 

@@ -1,5 +1,5 @@
 import { BrowserRouter, Routes, Route, Navigate, Outlet } from 'react-router-dom'
-import { Suspense, lazy } from 'react'
+import { Suspense, lazy, useEffect, useState } from 'react'
 import { Layout } from '@/components/layout/Layout'
 import { ProtectedRoute } from '@/components/layout/ProtectedRoute'
 import { LoadingScreen } from '@/components/LoadingScreen'
@@ -12,8 +12,11 @@ const DashboardPage = lazy(() =>
 const ProjectPage = lazy(() => 
   import('@/pages/ProjectPage').then(m => ({ default: m.default }))
 )
-const PipelineDashboardPage = lazy(() => 
+const PipelineDashboardPage = lazy(() =>
   import('@/pages/PipelineDashboardPage').then(m => ({ default: m.default }))
+)
+const ProjectDetailsPage = lazy(() =>
+  import('@/pages/ProjectDetailsPage').then(m => ({ default: m.default }))
 )
 const SettingsPage = lazy(() => 
   import('@/pages/SettingsPage').then(m => ({ default: () => <m.SettingsPage /> }))
@@ -58,9 +61,77 @@ const LandingPage = lazy(() =>
   import('@/pages/LandingPage').then(m => ({ default: m.default }))
 )
 
+function useResolvedAuthState() {
+  const { isAuthenticated, session, checkSession, isLoading } = useAuthStore()
+  const [isResolved, setIsResolved] = useState(!session?.access_token)
+
+  useEffect(() => {
+    let isActive = true
+
+    const resolveSession = async () => {
+      if (!session?.access_token) {
+        setIsResolved(true)
+        return
+      }
+
+      setIsResolved(false)
+      await checkSession()
+
+      if (isActive) {
+        setIsResolved(true)
+      }
+    }
+
+    void resolveSession()
+
+    return () => {
+      isActive = false
+    }
+  }, [checkSession, session?.access_token])
+
+  return {
+    isAuthenticated,
+    hasSessionToken: !!session?.access_token,
+    isChecking: !isResolved || isLoading,
+  }
+}
+
 function AuthAwareFallback() {
-  const { isAuthenticated, session } = useAuthStore()
-  return <Navigate to={isAuthenticated || !!session?.access_token ? '/dashboard' : '/'} replace />
+  const { isAuthenticated, hasSessionToken, isChecking } = useResolvedAuthState()
+
+  if (hasSessionToken && isChecking) {
+    return <LoadingScreen />
+  }
+
+  return <Navigate to={isAuthenticated ? '/dashboard' : '/'} replace />
+}
+
+function HomeRoute() {
+  const { isAuthenticated, hasSessionToken, isChecking } = useResolvedAuthState()
+
+  if (hasSessionToken && isChecking) {
+    return <LoadingScreen />
+  }
+
+  if (isAuthenticated) {
+    return <Navigate to="/dashboard" replace />
+  }
+
+  return <LandingPage />
+}
+
+function GuestOnlyRoute() {
+  const { isAuthenticated, hasSessionToken, isChecking } = useResolvedAuthState()
+
+  if (hasSessionToken && isChecking) {
+    return <LoadingScreen />
+  }
+
+  if (isAuthenticated) {
+    return <Navigate to="/dashboard" replace />
+  }
+
+  return <AuthLayout><Outlet /></AuthLayout>
 }
 
 function App() {
@@ -68,8 +139,8 @@ function App() {
     <BrowserRouter>
       <Suspense fallback={<LoadingScreen />}>
         <Routes>
-          <Route path="/" element={<LandingPage />} />
-          <Route element={<AuthLayout><Outlet /></AuthLayout>}>
+          <Route path="/" element={<HomeRoute />} />
+          <Route element={<GuestOnlyRoute />}>
             <Route path="/login" element={<LoginPage />} />
             <Route path="/signup" element={<SignupPage />} />
             <Route path="/forgot-password" element={<ForgotPasswordPage />} />
@@ -99,6 +170,7 @@ function App() {
             <Route path="/project/new" element={<ProjectPage />} />
             <Route path="/project/:id" element={<ProjectPage />} />
             <Route path="/project/:id/dashboard" element={<PipelineDashboardPage />} />
+            <Route path="/project/:id/details" element={<ProjectDetailsPage />} />
           </Route>
 
           <Route path="*" element={<AuthAwareFallback />} />

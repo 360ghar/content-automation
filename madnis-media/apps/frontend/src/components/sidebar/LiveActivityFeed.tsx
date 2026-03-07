@@ -5,7 +5,6 @@ import {
   AlertCircle,
   Info,
   AlertTriangle,
-  Loader2,
 } from 'lucide-react'
 import type { ActivityEntry } from '../../types'
 

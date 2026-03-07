@@ -1,7 +1,7 @@
 import React from 'react'
 import { cn } from '../../lib/utils'
 import { Badge } from '../ui/Badge'
-import { CheckCircle, XCircle, AlertTriangle } from 'lucide-react'
+import { CheckCircle, AlertTriangle } from 'lucide-react'
 
 interface QCResultBadgeProps {
   score: number

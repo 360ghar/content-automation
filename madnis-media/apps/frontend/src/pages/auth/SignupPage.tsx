@@ -49,7 +49,7 @@ const SignupPage: React.FC = () => {
     terms?: string
   }>({})
 
-  const { signup, isLoading, error, setError } = useAuthStore()
+  const { signup, isLoading, error, setError, setErrorCode } = useAuthStore()
   const navigate = useNavigate()
 
   const passwordStrength = calculatePasswordStrength(password)
@@ -92,6 +92,7 @@ const SignupPage: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setError(null)
+    setErrorCode(null)
 
     if (!validateForm()) return
 

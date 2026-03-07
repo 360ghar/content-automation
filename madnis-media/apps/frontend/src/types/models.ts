@@ -34,6 +34,41 @@ export interface SignupResponse {
   user?: User
 }
 
+export interface CharacterSummary {
+  character_id: string
+  name: string
+  role: string
+  description?: string
+}
+
+export interface MasterScript {
+  metadata?: Record<string, unknown>
+  style_guide?: Record<string, unknown>
+  characters?: Record<string, CharacterDefinition>
+  locations?: Record<string, unknown>
+  props?: Record<string, unknown>
+  shots?: unknown[]
+}
+
+export interface CharacterDefinition {
+  characterId: string
+  name: string
+  role: string
+  description?: string
+  demographics?: {
+    age?: string
+    gender?: string
+    ethnicity?: string
+    bodyType?: string
+  }
+  facialFeatures?: {
+    skinTone?: string
+    eyeColor?: string
+    eyeShape?: string
+    distinguishingFeatures?: string[]
+  }
+}
+
 export interface Project {
   id: string
   name: string
@@ -41,18 +76,22 @@ export interface Project {
   status: ProjectStatus
   created_at: string
   updated_at: string
-  creative_brief?: Record<string, unknown> | null
-  idea_document?: Record<string, unknown> | null
-  master_script?: Record<string, unknown> | null
   thumbnail_url?: string
   shots_count?: number
   assets_count?: number
+  master_script?: MasterScript
 }
 
 export interface CreateProjectInput {
   name: string
   description?: string
   domain_id?: string
+  aspect_ratio?: string
+  resolution?: string
+  frame_rate?: number
+  target_duration?: number | null
+  target_stage?: string
+  skip_audio?: boolean
 }
 
 export interface UpdateProjectInput {
@@ -129,11 +168,14 @@ export interface ShotProgress {
 
 // Current operation being performed
 export interface CurrentOperation {
-  type: 'asset' | 'frame' | 'video' | 'audio' | 'qc'
+  type: 'asset' | 'frame' | 'video' | 'audio' | 'qc' | 'script' | 'shot_prompt' | 'assembly'
   itemId: string
   label: string
   progress: number
   phase?: string
+  promptText?: string
+  streamText?: string
+  thumbnailUrl?: string
 }
 
 export interface CheckpointData {

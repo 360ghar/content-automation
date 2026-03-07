@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
+from datetime import UTC, datetime
 from typing import Any, Generic, TypeVar
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, status
 
 from app.db.supabase import SupabaseClient, get_supabase
+from app.utils.logger import should_emit_repository_log
 
 ModelType = TypeVar("ModelType")
 logger = logging.getLogger(__name__)
@@ -36,10 +38,12 @@ class BaseRepository(ABC, Generic[ModelType]):
         return client.table(self._table_name)
 
     def _log_debug(self, message: str, **extra: Any) -> None:
-        logger.debug(message, extra={"table": self._table_name, **extra})
+        if should_emit_repository_log(logging.DEBUG):
+            logger.debug(message, extra={"table": self._table_name, **extra})
 
     def _log_info(self, message: str, **extra: Any) -> None:
-        logger.info(message, extra={"table": self._table_name, **extra})
+        if should_emit_repository_log(logging.INFO):
+            logger.info(message, extra={"table": self._table_name, **extra})
 
     def _log_exception(self, operation: str, error: Exception, **extra: Any) -> None:
         logger.exception(
@@ -117,6 +121,8 @@ class BaseRepository(ABC, Generic[ModelType]):
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Record with id {id} not found",
             )
+        except HTTPException:
+            raise
         except Exception as e:
             self._log_exception("update", e, record_id=str(id), keys=sorted(data.keys()))
             raise HTTPException(
@@ -226,7 +232,7 @@ class UserRepository(BaseRepository[dict[str, Any]]):
 
     async def update_profile(self, user_id: UUID, data: dict[str, Any]) -> dict[str, Any]:
         self._log_info("Updating user profile", user_id=str(user_id), keys=sorted(data.keys()))
-        data["updated_at"] = "now()"
+        data["updated_at"] = datetime.now(UTC).isoformat()
         return await self.update(user_id, data)
 
     async def upsert_profile(
@@ -239,7 +245,7 @@ class UserRepository(BaseRepository[dict[str, Any]]):
         self._log_info("Upserting user profile", user_id=str(user_id), use_admin=use_admin)
         try:
             data["id"] = str(user_id)
-            data["updated_at"] = "now()"
+            data["updated_at"] = datetime.now(UTC).isoformat()
             response = (
                 self._table_for_context(
                     use_admin=use_admin,
@@ -276,6 +282,7 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
         self,
         user_id: UUID,
         status_filter: str | None = None,
+        search: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
@@ -283,6 +290,7 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
             "Fetching projects by user",
             user_id=str(user_id),
             status_filter=status_filter,
+            search=search,
             limit=limit,
             offset=offset,
         )
@@ -296,6 +304,8 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
             )
             if status_filter:
                 query = query.eq("status", status_filter)
+            if search:
+                query = query.ilike("name", f"%{search}%")
             response = query.execute()
             return [self._parse_record(row) for row in response.data]
         except Exception as e:
@@ -304,6 +314,7 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
                 e,
                 user_id=str(user_id),
                 status_filter=status_filter,
+                search=search,
                 limit=limit,
                 offset=offset,
             )
@@ -312,11 +323,50 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
                 detail=f"Database error: {str(e)}",
             )
 
+    async def count_by_user(
+        self,
+        user_id: UUID,
+        status_filter: str | None = None,
+        search: str | None = None,
+    ) -> int:
+        self._log_debug(
+            "Counting projects by user",
+            user_id=str(user_id),
+            status_filter=status_filter,
+            search=search,
+        )
+        try:
+            query = (
+                self._table()
+                .select("id", count="exact")
+                .or_(f"user_id.eq.{user_id},owner_id.eq.{user_id}")
+            )
+            if status_filter:
+                query = query.eq("status", status_filter)
+            if search:
+                query = query.ilike("name", f"%{search}%")
+            response = query.execute()
+            return response.count or 0
+        except Exception as e:
+            self._log_exception(
+                "count_by_user",
+                e,
+                user_id=str(user_id),
+                status_filter=status_filter,
+                search=search,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Database error: {str(e)}",
+            )
+
     async def create_project(
         self,
         user_id: UUID,
         name: str,
+        description: str | None = None,
         metadata: dict[str, Any] | None = None,
+        user_preferences: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         self._log_info("Creating project", user_id=str(user_id), project_name=name)
         payload: dict[str, Any] = {
@@ -328,6 +378,10 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
         }
         if metadata is not None:
             payload["master_script"] = metadata
+        if description is not None:
+            payload["description"] = description
+        if user_preferences is not None:
+            payload["user_preferences"] = user_preferences
         try:
             return await self.create(payload)
         except HTTPException as exc:
@@ -344,6 +398,7 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
         self,
         project_id: UUID,
         name: str | None = None,
+        description: str | None = None,
         status_value: str | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
@@ -354,6 +409,8 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
             payload["title"] = name
         if status_value is not None:
             payload["status"] = status_value
+        if description is not None:
+            payload["description"] = description
         if metadata is not None:
             payload["master_script"] = metadata
 
@@ -459,7 +516,10 @@ class ChatRepository(BaseRepository[dict[str, Any]]):
         return self._table()
 
     def _legacy_chat_table(self):
-        return (self.admin_client or self.client).table("chat_messages")
+        try:
+            return self.admin_client.table("chat_messages")
+        except RuntimeError:
+            return self.client.table("chat_messages")
 
     def _select_with_fallback(self, query_factory):
         try:
@@ -511,6 +571,20 @@ class ChatRepository(BaseRepository[dict[str, Any]]):
             self._log_exception(
                 "get_messages", e, project_id=str(project_id), limit=limit, offset=offset
             )
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Database error: {str(e)}",
+            )
+
+    async def count_by_project(self, project_id: UUID) -> int:
+        self._log_debug("Counting chat messages", project_id=str(project_id))
+        try:
+            response = self._select_with_fallback(
+                lambda table: table.select("id", count="exact").eq("project_id", str(project_id))
+            )
+            return response.count or 0
+        except Exception as e:
+            self._log_exception("count_by_project", e, project_id=str(project_id))
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail=f"Database error: {str(e)}",
@@ -632,6 +706,36 @@ class AssetRepository(BaseRepository[dict[str, Any]]):
                 detail=f"Database error: {str(e)}",
             )
 
+    async def get_by_projects(
+        self,
+        project_ids: list[UUID],
+        asset_type: str | None = None,
+    ) -> list[dict[str, Any]]:
+        self._log_debug(
+            "Fetching assets by projects",
+            project_count=len(project_ids),
+            asset_type=asset_type,
+        )
+        if not project_ids:
+            return []
+        try:
+            query = self._table().select("*").in_("project_id", [str(pid) for pid in project_ids])
+            if asset_type:
+                query = query.eq("asset_type", asset_type)
+            response = query.execute()
+            return [self._parse_record(row) for row in response.data]
+        except Exception as e:
+            self._log_exception(
+                "get_by_projects",
+                e,
+                project_count=len(project_ids),
+                asset_type=asset_type,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Database error: {str(e)}",
+            )
+
     async def create_asset(
         self,
         project_id: UUID,
@@ -686,6 +790,14 @@ class AssetRepository(BaseRepository[dict[str, Any]]):
             payload["file_path"] = data["file_url"] or ""
         if "thumbnail_url" in data:
             metadata["thumbnail_url"] = data["thumbnail_url"]
+        if "generation_prompt" in data:
+            payload["generation_prompt"] = data["generation_prompt"]
+        if "full_generation_prompt" in data:
+            payload["full_generation_prompt"] = data["full_generation_prompt"]
+        if "quality_score" in data:
+            payload["quality_score"] = data["quality_score"]
+        if "qc_history" in data:
+            payload["qc_history"] = data["qc_history"] or []
 
         for key in ("shot_id", "character_id", "location_id"):
             if key in data:
@@ -835,9 +947,22 @@ class ShotRepository(BaseRepository[dict[str, Any]]):
             "action_description",
             "order_index",
             "status",
+            "shot_prompt",
+            "frame_generation_prompt",
+            "animation_prompt",
+            "start_frame_id",
+            "video_clip_id",
         ):
             if key in data and data[key] is not None:
                 payload[key] = data[key]
+
+        metadata = (shot.get("metadata") or {}).copy()
+        if "file_url" in data and data["file_url"] is not None:
+            metadata["file_url"] = data["file_url"]
+        if "thumbnail_url" in data and data["thumbnail_url"] is not None:
+            metadata["thumbnail_url"] = data["thumbnail_url"]
+        if metadata:
+            payload["metadata"] = metadata
 
         if not payload:
             return shot
@@ -993,118 +1118,11 @@ class ExportRepository(BaseRepository[dict[str, Any]]):
             }
         )
 
-
-class PipelinePromptRepository(BaseRepository[dict[str, Any]]):
-    """Repository for storing and retrieving all pipeline prompts for export."""
-
-    def __init__(self, supabase: SupabaseClient = get_supabase()):
-        super().__init__(supabase, "pipeline_prompts")
-
-    def _parse_record(self, record: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "id": record.get("id"),
-            "project_id": record.get("project_id"),
-            "phase": record.get("phase"),
-            "prompt_type": record.get("prompt_type"),
-            "entity_id": record.get("entity_id"),
-            "entity_type": record.get("entity_type"),
-            "prompt_text": record.get("prompt_text"),
-            "metadata": record.get("metadata") or {},
-            "created_at": record.get("created_at"),
-        }
-
-    async def save_prompt(
+    async def get_by_project(
         self,
         project_id: UUID,
-        phase: str,
-        prompt_type: str,
-        prompt_text: str,
-        entity_id: str | None = None,
-        entity_type: str | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        """Save a prompt generated during pipeline execution."""
-        self._log_info(
-            "Saving pipeline prompt",
-            project_id=str(project_id),
-            phase=phase,
-            prompt_type=prompt_type,
-            entity_id=entity_id,
-        )
-        return await self.create(
-            {
-                "project_id": str(project_id),
-                "phase": phase,
-                "prompt_type": prompt_type,
-                "entity_id": entity_id,
-                "entity_type": entity_type,
-                "prompt_text": prompt_text,
-                "metadata": metadata or {},
-            }
-        )
-
-    async def get_by_project(
-        self, project_id: UUID, phase: str | None = None
+        limit: int = 20,
     ) -> list[dict[str, Any]]:
-        """Get all prompts for a project, optionally filtered by phase."""
-        self._log_debug("Fetching pipeline prompts", project_id=str(project_id), phase=phase)
-        try:
-            query = self._table().select("*").eq("project_id", str(project_id))
-            if phase:
-                query = query.eq("phase", phase)
-            response = query.order("created_at", desc=False).execute()
-            return [self._parse_record(row) for row in response.data]
-        except Exception as e:
-            self._log_exception("get_by_project", e, project_id=str(project_id), phase=phase)
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
-
-    async def get_by_entity(
-        self, project_id: UUID, entity_id: str, entity_type: str | None = None
-    ) -> list[dict[str, Any]]:
-        """Get all prompts for a specific entity (shot, character, etc.)."""
-        self._log_debug(
-            "Fetching prompts by entity",
-            project_id=str(project_id),
-            entity_id=entity_id,
-            entity_type=entity_type,
-        )
-        try:
-            query = (
-                self._table()
-                .select("*")
-                .eq("project_id", str(project_id))
-                .eq("entity_id", entity_id)
-            )
-            if entity_type:
-                query = query.eq("entity_type", entity_type)
-            response = query.order("created_at", desc=False).execute()
-            return [self._parse_record(row) for row in response.data]
-        except Exception as e:
-            self._log_exception(
-                "get_by_entity", e, project_id=str(project_id), entity_id=entity_id,
-                entity_type=entity_type,
-            )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
-
-    async def delete_by_project(self, project_id: UUID) -> None:
-        """Delete all prompts for a project (for cleanup)."""
-        self._log_info("Deleting pipeline prompts", project_id=str(project_id))
-        try:
-            self._table().delete().eq("project_id", str(project_id)).execute()
-        except Exception as e:
-            self._log_exception("delete_by_project", e, project_id=str(project_id))
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
-
-    async def get_by_project(self, project_id: UUID, limit: int = 20) -> list[dict[str, Any]]:
         self._log_debug("Fetching exports by project", project_id=str(project_id), limit=limit)
         try:
             response = (
@@ -1118,35 +1136,6 @@ class PipelinePromptRepository(BaseRepository[dict[str, Any]]):
             return [self._parse_record(row) for row in response.data]
         except Exception as e:
             self._log_exception("get_by_project", e, project_id=str(project_id), limit=limit)
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
-
-    async def get_by_category(
-        self, project_id: UUID, category: str, limit: int = 50
-    ) -> list[dict[str, Any]]:
-        self._log_debug(
-            "Fetching exports by category",
-            project_id=str(project_id),
-            category=category,
-            limit=limit,
-        )
-        try:
-            response = (
-                self._table()
-                .select("*")
-                .eq("project_id", str(project_id))
-                .eq("category", category)
-                .order("created_at", desc=True)
-                .limit(limit)
-                .execute()
-            )
-            return response.data
-        except Exception as e:
-            self._log_exception(
-                "get_by_category", e, project_id=str(project_id), category=category, limit=limit
-            )
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail=f"Database error: {str(e)}",
@@ -1224,7 +1213,11 @@ class PipelinePromptRepository(BaseRepository[dict[str, Any]]):
             return [self._parse_record(row) for row in response.data]
         except Exception as e:
             self._log_exception(
-                "get_by_project", e, project_id=str(project_id), phase=phase, prompt_type=prompt_type
+                "get_by_project",
+                e,
+                project_id=str(project_id),
+                phase=phase,
+                prompt_type=prompt_type,
             )
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1306,8 +1299,119 @@ def get_export_repository() -> ExportRepository:
     return ExportRepository(get_supabase())
 
 
-def get_pipeline_prompt_repository() -> PipelinePromptRepository:
-    return PipelinePromptRepository(get_supabase())
+class GenerationAttemptRepository(BaseRepository[dict[str, Any]]):
+    def __init__(self, supabase: SupabaseClient = get_supabase()):
+        super().__init__(supabase, "generation_attempts")
+
+    def _parse_record(self, record: dict[str, Any]) -> dict[str, Any]:
+        return record
+
+    async def create_attempt(self, data: dict[str, Any]) -> dict[str, Any]:
+        self._log_info(
+            "Creating generation attempt",
+            project_id=str(data.get("project_id")),
+            shot_id=str(data.get("shot_id") or ""),
+        )
+        return await self.create(data)
+
+    async def get_by_project(self, project_id: UUID) -> list[dict[str, Any]]:
+        self._log_debug("Fetching generation attempts", project_id=str(project_id))
+        try:
+            response = (
+                self._table()
+                .select("*")
+                .eq("project_id", str(project_id))
+                .order("created_at", desc=False)
+                .execute()
+            )
+            return [self._parse_record(row) for row in response.data]
+        except Exception as e:
+            self._log_exception("get_by_project", e, project_id=str(project_id))
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Database error: {str(e)}",
+            )
+
+
+class PromptVersionRepository(BaseRepository[dict[str, Any]]):
+    def __init__(self, supabase: SupabaseClient = get_supabase()):
+        super().__init__(supabase, "prompt_versions")
+
+    def _parse_record(self, record: dict[str, Any]) -> dict[str, Any]:
+        return record
+
+    async def create_version(self, data: dict[str, Any]) -> dict[str, Any]:
+        self._log_info(
+            "Creating prompt version",
+            project_id=str(data.get("project_id")),
+            prompt_id=str(data.get("prompt_id") or ""),
+        )
+        return await self.create(data)
+
+    async def get_by_project(self, project_id: UUID) -> list[dict[str, Any]]:
+        self._log_debug("Fetching prompt versions", project_id=str(project_id))
+        try:
+            response = (
+                self._table()
+                .select("*")
+                .eq("project_id", str(project_id))
+                .order("created_at", desc=False)
+                .execute()
+            )
+            return [self._parse_record(row) for row in response.data]
+        except Exception as e:
+            self._log_exception("get_by_project", e, project_id=str(project_id))
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Database error: {str(e)}",
+            )
+
+
+class PipelineAuditRepository(BaseRepository[dict[str, Any]]):
+    def __init__(self, supabase: SupabaseClient = get_supabase()):
+        super().__init__(supabase, "pipeline_audit_log")
+
+    def _parse_record(self, record: dict[str, Any]) -> dict[str, Any]:
+        return record
+
+    async def create_entry(self, data: dict[str, Any]) -> dict[str, Any]:
+        self._log_info(
+            "Creating pipeline audit entry",
+            project_id=str(data.get("project_id")),
+            phase=str(data.get("phase")),
+            action=str(data.get("action")),
+        )
+        return await self.create(data)
+
+    async def get_by_project(self, project_id: UUID) -> list[dict[str, Any]]:
+        self._log_debug("Fetching pipeline audit entries", project_id=str(project_id))
+        try:
+            response = (
+                self._table()
+                .select("*")
+                .eq("project_id", str(project_id))
+                .order("created_at", desc=False)
+                .execute()
+            )
+            return [self._parse_record(row) for row in response.data]
+        except Exception as e:
+            self._log_exception("get_by_project", e, project_id=str(project_id))
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Database error: {str(e)}",
+            )
+
+
+def get_generation_attempt_repository() -> GenerationAttemptRepository:
+    return GenerationAttemptRepository(get_supabase())
+
+
+def get_prompt_version_repository() -> PromptVersionRepository:
+    return PromptVersionRepository(get_supabase())
+
+
+def get_pipeline_audit_repository() -> PipelineAuditRepository:
+    return PipelineAuditRepository(get_supabase())
 
 
 # ============================================================================
@@ -1443,7 +1547,7 @@ class SubscriptionRepository(BaseRepository[dict[str, Any]]):
         if not cancel_at_period_end:
             data["canceled_at"] = None
         else:
-            data["canceled_at"] = "now()"
+            data["canceled_at"] = datetime.now(UTC).isoformat()
         return await self.update(subscription_id, data)
 
 

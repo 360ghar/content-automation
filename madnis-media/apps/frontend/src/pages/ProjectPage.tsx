@@ -1,9 +1,16 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react'
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { useChatStore } from '../stores/chatStore'
 import { useProjectStore } from '../stores/projectStore'
 import { usePipelineStore } from '../stores/pipelineStore'
+import { useAssets, usePipelineRealtime, useProject, usePipelineStatus } from '../hooks'
+import { pipelineKeys } from '../hooks/usePipeline'
+import { projectKeys } from '../hooks/useProjects'
 import { websocketService } from '../services/websocketService'
+import { chatService } from '../services/chatService'
+import { assetKeys } from '../hooks/useAssets'
+import { toast } from '../stores/uiStore'
 import { ChatContainer, ChatInput, ContextSidebar } from '../components/chat'
 import { Layout } from '../components/layout/Layout'
 import {
@@ -14,13 +21,19 @@ import {
   type Script,
 } from '../components/checkpoints'
 import type { Asset as CheckpointAsset } from '../components/assets/AssetCard'
-import { extractCreativeBriefSource, normalizeCreativeBrief } from '../lib/creativeBrief'
 import { Button } from '../components/ui/Button'
 import { Badge } from '../components/ui/Badge'
 import { Spinner } from '../components/ui/Spinner'
 import { Settings, Pencil, Check, X } from 'lucide-react'
 import { PipelinePhase as PP } from '@madnis-media/shared'
-import type { Message, PipelinePhase } from '../types'
+import type { Message, PipelinePhase, CharacterDefinition, Project } from '../types'
+import {
+  shouldClearCheckpoint,
+  shouldResetPipelineProjectId,
+  shouldSeedWelcomeConversation,
+  shouldSyncCurrentProject,
+  shouldSyncEditedTitle,
+} from './projectPageState'
 
 const PHASE_LABELS: Record<PipelinePhase, string> = {
   [PP.IDEATION]: 'Ideation',
@@ -36,76 +49,108 @@ const PHASE_LABELS: Record<PipelinePhase, string> = {
 const ProjectPage: React.FC = () => {
   const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const isNewProjectRoute = !id
 
-  const {
-    currentProject: storeCurrentProject,
-    isLoading: projectLoading,
-    fetchProject,
-    createProject,
-    updateProject,
-    setCurrentProject,
-  } = useProjectStore()
+  const projectLoading = useProjectStore((state) => state.isLoading)
+  const createProject = useProjectStore((state) => state.createProject)
+  const updateProject = useProjectStore((state) => state.updateProject)
+  const setCurrentProject = useProjectStore((state) => state.setCurrentProject)
+  const storedCurrentProject = useProjectStore((state) => state.currentProject)
 
+  // Use React Query for data fetching - provides automatic deduplication
   const {
-    messages,
-    isLoading: chatLoading,
-    isStreaming,
-    sendMessage,
-    ideaDocument,
-    clearMessages,
-    setMessages,
-  } = useChatStore()
+    data: currentProject,
+    error: projectQueryError,
+    isLoading: isProjectQueryLoading,
+  } = useProject(id)
+  const { data: pipelineStatusData } = usePipelineStatus(id)
+  const { data: projectAssets = [] } = useAssets(id)
 
-  const {
-    currentPhase,
-    progress,
-    estimatedTime,
-    assets,
-    checkpointData,
-    shotProgress,
-    currentOperation,
-    activityLog,
-    fetchStatus,
-    handleCheckpoint,
-    reset,
-  } = usePipelineStore()
+  const messages = useChatStore((state) => state.messages)
+  const chatLoading = useChatStore((state) => state.isLoading)
+  const isStreaming = useChatStore((state) => state.isStreaming)
+  const sendMessage = useChatStore((state) => state.sendMessage)
+  const ideaDocument = useChatStore((state) => state.ideaDocument)
+  const clearMessages = useChatStore((state) => state.clearMessages)
+  const setMessages = useChatStore((state) => state.setMessages)
+
+  const checkpointData = usePipelineStore((state) => state.checkpointData)
+  const handleCheckpoint = usePipelineStore((state) => state.handleCheckpoint)
+  const setProjectId = usePipelineStore((state) => state.setProjectId)
+  const reset = usePipelineStore((state) => state.reset)
+  const pipelineProjectId = usePipelineStore((state) => state.projectId)
+
+  const pipelineRealtime = usePipelineRealtime(id, pipelineStatusData)
+  const currentPhase = (pipelineRealtime.currentPhase ||
+    pipelineStatusData?.current_phase ||
+    null) as PipelinePhase | null
+  const progress = pipelineRealtime.progress
+  const estimatedTime = pipelineRealtime.estimatedTimeRemaining
+  const pipelineError = pipelineRealtime.pipelineError
+  const shotProgress = pipelineRealtime.shotProgress
+  const currentOperation = pipelineRealtime.currentOperation
+  const activityLog = pipelineRealtime.activityLog
+  const assets = projectAssets
 
   const [isEditingTitle, setIsEditingTitle] = useState(false)
   const [editedTitle, setEditedTitle] = useState('')
   const [contextPanelCollapsed, setContextPanelCollapsed] = useState(false)
-  const [pipelineError, setPipelineError] = useState<string | null>(null)
   const [isCreatingProject, setIsCreatingProject] = useState(false)
-  const [hasResolvedProjectLookup, setHasResolvedProjectLookup] = useState(() => !id)
-
-  const currentProject = isNewProjectRoute || storeCurrentProject?.id === id ? storeCurrentProject : null
+  const pendingCreatedProjectIdRef = useRef<string | null>(null)
+  const initializedProjectIdRef = useRef<string | null>(null)
+  const hasSeededWelcomeRef = useRef(false)
+  const latestPhaseRef = useRef<PipelinePhase | null>(null)
+  const latestProgressRef = useRef(0)
+  const latestAssetsRef = useRef(assets)
+  const latestCheckpointPhaseRef = useRef<PipelinePhase | null>(checkpointData?.phase || null)
 
   useEffect(() => {
-    if (!id) {
-      setHasResolvedProjectLookup(true)
+    latestPhaseRef.current = currentPhase
+  }, [currentPhase])
+
+  useEffect(() => {
+    latestProgressRef.current = progress
+  }, [progress])
+
+  useEffect(() => {
+    latestAssetsRef.current = assets
+  }, [assets])
+
+  useEffect(() => {
+    latestCheckpointPhaseRef.current = checkpointData?.phase || null
+  }, [checkpointData])
+
+  // Sync React Query data to stores for existing component compatibility
+  useEffect(() => {
+    if (id && currentProject && shouldSyncCurrentProject(currentProject, storedCurrentProject)) {
+      setCurrentProject(currentProject)
+    }
+  }, [currentProject, id, setCurrentProject, storedCurrentProject])
+
+  useEffect(() => {
+    const nextProjectId = id || null
+    if (shouldResetPipelineProjectId(nextProjectId, pipelineProjectId)) {
+      setProjectId(nextProjectId)
+    }
+  }, [id, pipelineProjectId, setProjectId])
+
+  useEffect(() => {
+    if (!isNewProjectRoute) {
+      hasSeededWelcomeRef.current = false
       return
     }
 
-    let isActive = true
-    const hasCurrentProject = useProjectStore.getState().currentProject?.id === id
-
-    setHasResolvedProjectLookup(hasCurrentProject)
-    void fetchStatus(id)
-    void fetchProject(id).finally(() => {
-      if (isActive) {
-        setHasResolvedProjectLookup(true)
-      }
-    })
-
-    return () => {
-      isActive = false
+    if (!shouldSeedWelcomeConversation(isNewProjectRoute, hasSeededWelcomeRef.current)) {
+      return
     }
-  }, [id, fetchProject, fetchStatus])
 
-  useEffect(() => {
-    if (!isNewProjectRoute) return
+    hasSeededWelcomeRef.current = true
+    initializedProjectIdRef.current = null
 
-    setCurrentProject(null)
+    if (storedCurrentProject) {
+      setCurrentProject(null)
+    }
     clearMessages()
     setMessages([
       {
@@ -116,153 +161,135 @@ const ProjectPage: React.FC = () => {
       },
     ])
     reset()
-    setPipelineError(null)
-  }, [isNewProjectRoute, setCurrentProject, clearMessages, setMessages, reset])
+  }, [
+    clearMessages,
+    isNewProjectRoute,
+    reset,
+    setCurrentProject,
+    setMessages,
+    storedCurrentProject,
+  ])
+
+  useEffect(() => {
+    if (!id) return
+    if (initializedProjectIdRef.current === id) return
+
+    initializedProjectIdRef.current = id
+
+    const shouldReusePendingConversation = pendingCreatedProjectIdRef.current === id
+    pendingCreatedProjectIdRef.current = null
+
+    if (!shouldReusePendingConversation) {
+      clearMessages()
+      setMessages([])
+    }
+
+    let isCancelled = false
+    if (!shouldReusePendingConversation) {
+      void (async () => {
+        try {
+          const history = await chatService.getMessages(id, { page: 1, limit: 100 })
+          if (isCancelled) return
+
+          const { messages: currentMessages, isStreaming: chatIsStreaming } = useChatStore.getState()
+          if (chatIsStreaming || currentMessages.length > 0) {
+            return
+          }
+
+          setMessages(
+            history.data.map((message) => ({
+              id: message.id,
+              role:
+                message.role === 'assistant'
+                  ? 'assistant'
+                  : message.role === 'system'
+                    ? 'system'
+                    : 'user',
+              content: message.content,
+              created_at: message.created_at,
+            }))
+          )
+        } catch (error) {
+          if (isCancelled) return
+          console.error('Failed to load chat history:', error)
+        }
+      })()
+    }
+
+    return () => {
+      isCancelled = true
+    }
+  }, [id, clearMessages, setMessages])
 
   useEffect(() => {
     if (!id) return
 
-    websocketService.connect(id)
-
     const unsubscribers = [
-      websocketService.subscribe('pipeline_phase_changed', (payload) => {
-        const data = payload as Record<string, unknown>
-        const phase = String(data.phase || data.current_phase || '') as PipelinePhase
-        if (phase) usePipelineStore.getState().onPhaseChange(phase)
+      websocketService.subscribe('asset_generated', () => {
+        void queryClient.invalidateQueries({ queryKey: assetKeys.list(id) })
+        void queryClient.invalidateQueries({ queryKey: pipelineKeys.status(id) })
       }),
-      websocketService.subscribe('phase_changed', (payload) => {
-        const data = payload as Record<string, unknown>
-        const phase = String(data.phase || data.current_phase || '') as PipelinePhase
-        if (phase) usePipelineStore.getState().onPhaseChange(phase)
-      }),
-      websocketService.subscribe('pipeline_progress', (payload) => {
-        const data = payload as Record<string, unknown>
-        const raw = Number(data.overall_progress ?? data.progress ?? 0)
-        const next = raw <= 1 ? raw * 100 : raw
-        usePipelineStore.getState().onProgressUpdate(next)
-      }),
-      websocketService.subscribe('asset_generated', (payload) => {
-        const data = payload as Record<string, unknown>
-        usePipelineStore.getState().onAssetGenerated({
-          id: String(data.asset_id || data.id || ''),
-          type: String(data.asset_type || data.type || 'image') as never,
-          url: String(data.url || data.file_url || ''),
-          thumbnail_url: (data.thumbnail_url as string | undefined) || undefined,
-          metadata: (data.metadata as Record<string, unknown>) || {},
-          created_at: String(data.created_at || new Date().toISOString()),
-          project_id: id,
-        })
-      }),
-      websocketService.subscribe('shot_video_complete', (payload) => {
-        const data = payload as Record<string, unknown>
-        usePipelineStore.getState().onShotComplete({
-          id: String(data.shot_id || data.id || ''),
-          sequence: Number(data.sequence || data.order_index || 0),
-          description: String(data.description || data.action_description || 'Generated shot'),
-          duration: Number(data.duration || data.duration_seconds || 0),
-          assets: [],
-          status: 'completed',
-          thumbnail_url: (data.thumbnail_url as string | undefined) || undefined,
-          video_url: (data.video_url as string | undefined) || undefined,
-        })
-      }),
-      websocketService.subscribe('cost_updated', (payload) => {
-        const data = payload as Record<string, unknown>
-        usePipelineStore.getState().onCostUpdated(Number(data.total_cost ?? 0))
-      }),
-      websocketService.subscribe('time_estimate', (payload) => {
-        const data = payload as Record<string, unknown>
-        usePipelineStore.getState().onTimeEstimateUpdated(Number(data.estimated_seconds ?? 0))
+      websocketService.subscribe('shot_video_complete', () => {
+        void queryClient.invalidateQueries({ queryKey: pipelineKeys.status(id) })
       }),
       websocketService.subscribe('checkpoint_reached', (payload) => {
         const data = payload as Record<string, unknown>
-        const pipelineState = usePipelineStore.getState()
-        const phase = String(data.phase || pipelineState.currentPhase || PP.IDEATION) as PipelinePhase
-        pipelineState.onCheckpointReached({
-          phase,
-          progress: pipelineState.progress,
-          shots: [],
-          assets: pipelineState.assets,
-          decisions: (data.context as Record<string, unknown>) || {},
-          timestamp: new Date().toISOString(),
-        })
-      }),
-      websocketService.subscribe('pipeline_error', (payload) => {
-        const data = payload as Record<string, unknown>
-        setPipelineError(String(data.error || 'Pipeline failed unexpectedly'))
-      }),
-      websocketService.subscribe('processing_log', (payload) => {
-        const data = payload as Record<string, unknown>
-        const level = String(data.level || 'info')
-        const message = String(data.message || 'Processing update')
-        usePipelineStore.getState().addActivity({
-          type: level === 'error' ? 'error' : level === 'warning' ? 'warning' : 'info',
-          message,
-          details: (data.details as Record<string, unknown>) || data,
-        })
-      }),
-      websocketService.subscribe('asset_qc_result', (payload) => {
-        const data = payload as Record<string, unknown>
-        const assetId = String(data.asset_id || '')
-        const qcScore = Number(data.qc_score)
-        const passed = data.passed !== false
-        usePipelineStore.getState().addActivity({
-          type: passed ? 'success' : 'warning',
-          message: passed
-            ? `Asset ${assetId} passed QC${Number.isFinite(qcScore) ? ` (${qcScore}%)` : ''}`
-            : `Asset ${assetId} failed QC${Number.isFinite(qcScore) ? ` (${qcScore}%)` : ''}`,
-          details: data,
-        })
-      }),
-      websocketService.subscribe('shot_failed', (payload) => {
-        const data = payload as Record<string, unknown>
-        const error = String(data.error || 'Shot generation failed')
-        setPipelineError(error)
-        usePipelineStore.getState().addActivity({
-          type: 'error',
-          message: error,
-          details: data,
-        })
+        const phase = String(data.phase || latestPhaseRef.current || PP.IDEATION) as PipelinePhase
+        if (latestCheckpointPhaseRef.current !== phase) {
+          usePipelineStore.getState().onCheckpointReached({
+            phase,
+            progress: latestProgressRef.current,
+            shots: [],
+            assets: latestAssetsRef.current,
+            decisions: (data.context as Record<string, unknown>) || {},
+            timestamp: new Date().toISOString(),
+          })
+        }
+        void queryClient.invalidateQueries({ queryKey: pipelineKeys.status(id) })
       }),
       websocketService.subscribe('pipeline_complete', () => {
-        setPipelineError(null)
-      }),
-      // New granular progress events
-      websocketService.subscribe('shot_generation_started', (payload) => {
-        const data = payload as Record<string, unknown>
-        usePipelineStore.getState().onShotGenerationStarted({
-          shot_id: String(data.shot_id || ''),
-          shot_index: Number(data.shot_index ?? 0),
-          total_shots: Number(data.total_shots ?? 1),
-          phase: String(data.phase || ''),
-          label: String(data.label || 'Generating...'),
-        })
-      }),
-      websocketService.subscribe('phase_item_progress', (payload) => {
-        const data = payload as Record<string, unknown>
-        usePipelineStore.getState().onPhaseItemProgress({
-          phase: String(data.phase || ''),
-          item_type: String(data.item_type || ''),
-          item_id: String(data.item_id || ''),
-          item_name: String(data.item_name || ''),
-          current_item: Number(data.current_item ?? 0),
-          total_items: Number(data.total_items ?? 1),
-          status: String(data.status || 'generating'),
-        })
+        void queryClient.invalidateQueries({ queryKey: pipelineKeys.status(id) })
+        void queryClient.invalidateQueries({ queryKey: assetKeys.list(id) })
       }),
     ]
 
     return () => {
       unsubscribers.forEach((unsubscribe) => unsubscribe())
-      websocketService.disconnect()
     }
-  }, [id])
+  }, [id, queryClient])
 
   useEffect(() => {
-    if (currentProject) {
+    const checkpointPhase = (
+      pipelineRealtime.checkpointRequired ||
+      (pipelineStatusData?.status === 'checkpoint'
+        ? pipelineStatusData.checkpoint_required || pipelineStatusData.current_phase || null
+        : null)
+    ) as PipelinePhase | null
+
+    if (checkpointPhase) {
+      if (!checkpointData || checkpointData.phase !== checkpointPhase) {
+        usePipelineStore.getState().onCheckpointReached({
+          phase: checkpointPhase,
+          progress,
+          shots: [],
+          assets,
+          decisions: { source: 'status_poll' },
+          timestamp: new Date().toISOString(),
+        })
+      }
+      return
+    }
+
+    if (shouldClearCheckpoint(checkpointData?.phase || null, checkpointPhase)) {
+      usePipelineStore.setState({ checkpointData: null })
+    }
+  }, [assets, checkpointData, pipelineRealtime.checkpointRequired, pipelineStatusData, progress])
+
+  useEffect(() => {
+    if (currentProject && shouldSyncEditedTitle(currentProject.name, editedTitle)) {
       setEditedTitle(currentProject.name)
     }
-  }, [currentProject])
+  }, [currentProject, editedTitle])
 
   const handleSendMessage = useCallback(
     async (content: string) => {
@@ -276,6 +303,14 @@ const ProjectPage: React.FC = () => {
         setIsCreatingProject(true)
 
         const createdProject = await createProject({ name: 'Untitled Project' })
+        pendingCreatedProjectIdRef.current = createdProject.id
+        setCurrentProject(createdProject)
+        queryClient.setQueryData<Project>(projectKeys.detail(createdProject.id), createdProject)
+        queryClient.setQueryData<Project[]>(projectKeys.lists(), (existingProjects) => {
+          const projects = existingProjects || []
+          const remainingProjects = projects.filter((project) => project.id !== createdProject.id)
+          return [createdProject, ...remainingProjects]
+        })
 
         // Start WebSocket connection immediately before navigate triggers useEffect
         websocketService.connect(createdProject.id)
@@ -295,7 +330,7 @@ const ProjectPage: React.FC = () => {
         setIsCreatingProject(false)
       }
     },
-    [id, sendMessage, isCreatingProject, createProject, navigate]
+    [id, sendMessage, isCreatingProject, createProject, navigate, queryClient, setCurrentProject]
   )
 
   const handleRegenerateMessage = useCallback(
@@ -317,7 +352,20 @@ const ProjectPage: React.FC = () => {
   const handleSaveTitle = async () => {
     if (!currentProject || editedTitle.trim() === '') return
     if (editedTitle !== currentProject.name) {
-      await updateProject(currentProject.id, { name: editedTitle.trim() })
+      const updatedProject = await updateProject(currentProject.id, { name: editedTitle.trim() })
+      queryClient.setQueryData<Project>(projectKeys.detail(updatedProject.id), (existingProject) => ({
+        ...(existingProject || currentProject),
+        ...updatedProject,
+      }))
+      queryClient.setQueryData<Project[]>(projectKeys.lists(), (existingProjects) => {
+        if (!existingProjects) {
+          return [updatedProject]
+        }
+        return existingProjects.map((project) =>
+          project.id === updatedProject.id ? { ...project, ...updatedProject } : project
+        )
+      })
+      void queryClient.invalidateQueries({ queryKey: projectKeys.lists() })
     }
     setIsEditingTitle(false)
   }
@@ -348,15 +396,33 @@ const ProjectPage: React.FC = () => {
     await navigator.clipboard.writeText(shareUrl)
   }, [currentProject?.name])
 
-  const briefData = useMemo<CreativeBrief>(() => normalizeCreativeBrief(
-    extractCreativeBriefSource(checkpointData, currentProject),
-    {
-      title: currentProject?.name || 'Untitled project',
-      logline: currentProject?.description || 'A new AI generated video concept',
+  const briefData = useMemo<CreativeBrief>(() => {
+    // Extract characters from master_script if available
+    const masterScriptChars = currentProject?.master_script?.characters
+    const mainCharacters = masterScriptChars
+      ? Object.values(masterScriptChars).map((char: CharacterDefinition) => ({
+          id: char.characterId,
+          name: char.name,
+          role: char.role,
+          description: char.description || '',
+        }))
+      : []
+
+    return {
+      title: ideaDocument?.title || currentProject?.name || 'Untitled project',
+      logline: ideaDocument?.logline || currentProject?.description || 'A new AI generated video concept',
+      mainCharacters,
+      setting: 'To be refined',
       visualStyle: ideaDocument?.tone || 'cinematic',
       duration: ideaDocument?.duration || '60s',
-    },
-  ), [checkpointData, currentProject, ideaDocument?.tone, ideaDocument?.duration])
+      technicalSpecs: {
+        aspectRatio: '16:9',
+        frameRate: '24',
+        language: 'English',
+        resolution: '1080p',
+      },
+    }
+  }, [ideaDocument, currentProject?.name, currentProject?.description, currentProject?.master_script])
 
   const scriptData = useMemo<Script>(() => ({
     title: ideaDocument?.title || currentProject?.name || 'Untitled project',
@@ -398,11 +464,11 @@ const ProjectPage: React.FC = () => {
           ? 'location'
           : 'prop',
       thumbnail: asset.thumbnail_url || asset.url || '',
-      status: asset.metadata?.status === 'approved' || asset.metadata?.status === 'complete'
+      status: asset.status === 'approved'
         ? 'approved'
-        : asset.metadata?.status === 'failed'
+        : asset.status === 'rejected'
           ? 'failed'
-          : asset.metadata?.status === 'generating'
+          : asset.status === 'regenerating'
             ? 'generating'
             : 'pending',
       prompt: String(asset.metadata?.prompt || ''),
@@ -418,15 +484,44 @@ const ProjectPage: React.FC = () => {
 
   const resolveCheckpoint = async (action: 'approve' | 'respond' | 'reject', data?: Record<string, unknown>) => {
     if (!id) return
-    await handleCheckpoint(action, data)
-    await fetchStatus(id)
+    try {
+      await handleCheckpoint(action, data)
+      await queryClient.invalidateQueries({ queryKey: pipelineKeys.status(id) })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to process checkpoint action'
+      toast.error('Checkpoint Error', message)
+      throw error
+    }
   }
 
-  if (!currentProject && !isNewProjectRoute && (!hasResolvedProjectLookup || projectLoading)) {
+  if ((projectLoading || isProjectQueryLoading) && !currentProject && !isNewProjectRoute) {
     return (
       <Layout>
         <div className="flex items-center justify-center h-[calc(100vh-4rem)]">
           <Spinner size="lg" />
+        </div>
+      </Layout>
+    )
+  }
+
+  if (projectQueryError && !currentProject && !isNewProjectRoute) {
+    const message =
+      projectQueryError instanceof Error
+        ? projectQueryError.message
+        : 'Failed to load project details.'
+
+    return (
+      <Layout>
+        <div className="flex h-[calc(100vh-4rem)] flex-col items-center justify-center px-6 text-center">
+          <p className="mb-2 text-base font-medium text-error-700 dark:text-error-300">
+            Unable to load project
+          </p>
+          <p className="mb-4 max-w-md text-sm text-surface-600 dark:text-surface-400">
+            {message}
+          </p>
+          <Button variant="primary" onClick={() => navigate('/dashboard')}>
+            Back to Dashboard
+          </Button>
         </div>
       </Layout>
     )
@@ -608,10 +703,17 @@ const ProjectPage: React.FC = () => {
         onApprove={(assetId) => {
           void resolveCheckpoint('approve', {
             notes: `Approved asset ${assetId}`,
+            asset_ids: [assetId],
           })
         }}
-        onApproveAll={() => {
-          void resolveCheckpoint('approve', { notes: 'Assets approved from project workspace' })
+        onApproveAll={(type) => {
+          const assetsToApprove = type
+            ? checkpointAssets.filter((asset) => asset.type === type)
+            : checkpointAssets
+          void resolveCheckpoint('approve', {
+            notes: 'Assets approved from project workspace',
+            asset_ids: assetsToApprove.map((asset) => asset.id),
+          })
         }}
         onRegenerate={(assetId, feedback) => {
           void resolveCheckpoint('reject', {
@@ -620,7 +722,10 @@ const ProjectPage: React.FC = () => {
           })
         }}
         onContinue={() => {
-          void resolveCheckpoint('approve', { notes: 'Continue with approved assets' })
+          void resolveCheckpoint('approve', {
+            notes: 'Continue with approved assets',
+            asset_ids: checkpointAssets.map((asset) => asset.id),
+          })
         }}
       />
     </Layout>

@@ -1,6 +1,5 @@
 import { api, unwrapResponseData } from './api'
 import { PipelineStatus, PipelinePhase } from '@madnis-media/shared'
-import type { CheckpointData } from '../types'
 
 function unwrapPipelinePayload<T extends Record<string, unknown>>(payload: unknown): T {
   return unwrapResponseData(payload as T | { data: T })
@@ -13,8 +12,29 @@ export interface PipelineResponse {
   progress: number
   phases: Record<string, { status: string; progress: number; error?: string | null }>
   checkpoint_required?: string | null
-  checkpoint_data?: CheckpointData | null
   error_message?: string | null
+  live_generations?: LiveGenerationContract[]
+}
+
+export interface LiveGenerationContract {
+  key: string
+  phase: string
+  item_type: string
+  item_id: string
+  item_name: string
+  status: string
+  progress: number
+  prompt_text?: string | null
+  stream_text?: string | null
+  output_url?: string | null
+  thumbnail_url?: string | null
+  metadata?: Record<string, unknown>
+  started_at?: string | null
+  updated_at?: string | null
+  shot_id?: string | null
+  shot_index?: number | null
+  total_shots?: number | null
+  label?: string | null
 }
 
 export interface DashboardData {
@@ -78,6 +98,11 @@ export interface PromptContract {
   generation_params: Record<string, unknown>
   references: Record<string, unknown>
   updated_at?: string | null
+  prompt_type?: string | null
+  phase?: string | null
+  entity_id?: string | null
+  entity_type?: string | null
+  editable?: boolean
 }
 
 interface PromptListResponse {
