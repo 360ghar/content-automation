@@ -38,6 +38,8 @@ export enum PipelineStatus {
   RUNNING = 'running',
   PAUSED = 'paused',
   CHECKPOINT = 'checkpoint',
+  STAGE_COMPLETE = 'stage_complete',
+  SCOPE_REACHED = 'scope_reached',
   CANCELLED = 'cancelled',
   COMPLETED = 'completed',
   FAILED = 'failed',

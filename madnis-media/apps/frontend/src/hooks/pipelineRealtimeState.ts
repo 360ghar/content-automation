@@ -18,6 +18,13 @@ export function isTerminalPipelineStatus(status: PipelineStatus | null | undefin
   )
 }
 
+export function isBoundaryPipelineStatus(status: PipelineStatus | null | undefined): boolean {
+  return (
+    status === PipelineStatus.STAGE_COMPLETE ||
+    status === PipelineStatus.SCOPE_REACHED
+  )
+}
+
 export function shouldClearLiveGenerationsFromSeed(
   statusSeed?: Pick<PipelineResponse, 'status' | 'live_generations'>
 ): boolean {
@@ -29,8 +36,7 @@ export function shouldClearLiveGenerationsFromSeed(
   return (
     statusSeed.status === PipelineStatus.PAUSED ||
     statusSeed.status === PipelineStatus.CHECKPOINT ||
-    statusSeed.status === PipelineStatus.CANCELLED ||
-    statusSeed.status === PipelineStatus.COMPLETED ||
-    statusSeed.status === PipelineStatus.FAILED
+    isBoundaryPipelineStatus(statusSeed.status) ||
+    isTerminalPipelineStatus(statusSeed.status)
   )
 }

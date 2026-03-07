@@ -41,7 +41,15 @@ export interface DashboardData {
   pipeline: PipelineResponse
   phases: {
     phase: PipelinePhase
-    status: 'pending' | 'running' | 'completed' | 'failed' | 'paused'
+    status:
+      | 'pending'
+      | 'running'
+      | 'completed'
+      | 'failed'
+      | 'paused'
+      | 'checkpoint'
+      | 'stage_complete'
+      | 'scope_reached'
     progress: number
     started_at?: string
     completed_at?: string
@@ -244,7 +252,7 @@ export const pipelineService = {
       pipeline,
       phases: Object.entries(pipeline.phases).map(([phase, value]) => ({
         phase: phase as PipelinePhase,
-        status: value.status as 'pending' | 'running' | 'completed' | 'failed' | 'paused',
+        status: value.status as DashboardData['phases'][number]['status'],
         progress: value.progress,
       })),
       recent_activity: (dashboard.recent_activity || []).map((item, index) => ({

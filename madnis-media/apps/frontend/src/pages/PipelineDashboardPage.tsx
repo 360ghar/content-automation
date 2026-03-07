@@ -46,8 +46,10 @@ import { PipelinePhase, PipelineStatus } from '@madnis-media/shared'
 import type { CharacterDefinition } from '../types'
 import { toast } from '../stores/uiStore'
 import {
+  getCurrentPhaseDisplayStatus,
   getPipelinePhaseBadgeLabel,
   getPipelinePrimaryActionState,
+  isPausedLikePipelineStatus,
 } from './pipelineDashboardState'
 
 const EMPTY_STATE: PipelineState = {
@@ -78,8 +80,15 @@ const PHASE_LABELS: Record<string, string> = {
 }
 
 function mapPhaseStatus(status: string): Phase['status'] {
-  if (status === 'running') return 'in_progress'
-  if (status === 'complete' || status === 'completed') return 'completed'
+  if (status === 'running' || status === 'checkpoint') return 'in_progress'
+  if (
+    status === 'complete' ||
+    status === 'completed' ||
+    status === 'stage_complete' ||
+    status === 'scope_reached'
+  ) {
+    return 'completed'
+  }
   if (status === 'failed') return 'failed'
   return 'pending'
 }
@@ -483,17 +492,12 @@ const PipelineDashboardPage: React.FC = () => {
     )
 
     const liveCurrentPhase = pipelineRealtime.currentPhase || dashboardData.pipeline.current_phase
-    const pipelineStatusValue = String(dashboardData.pipeline.status)
     const phases: Phase[] = dashboardData.phases.map((phase) => ({
       id: phase.phase,
       name: PHASE_LABELS[phase.phase] || phase.phase,
       status:
         phase.phase === liveCurrentPhase
-          ? pipelineStatusValue === 'completed' || pipelineStatusValue === 'complete'
-            ? 'completed'
-            : pipelineStatusValue === 'failed'
-                ? 'failed'
-                : 'in_progress'
+          ? getCurrentPhaseDisplayStatus(dashboardData.pipeline.status)
           : mapPhaseStatus(phase.status),
       progress:
         phase.phase === liveCurrentPhase
@@ -585,7 +589,7 @@ const PipelineDashboardPage: React.FC = () => {
       audioTracks: [],
       activities,
       prompts: mappedPrompts,
-      isPaused: dashboardData.pipeline.status === 'paused',
+      isPaused: isPausedLikePipelineStatus(dashboardData.pipeline.status),
     }
   }, [
     assets,
@@ -640,6 +644,12 @@ const PipelineDashboardPage: React.FC = () => {
       websocketService.subscribe('checkpoint_reached', () => {
         schedulePipelineStatusRefresh(100)
       }),
+      websocketService.subscribe('stage_complete', () => {
+        schedulePipelineStatusRefresh(100)
+      }),
+      websocketService.subscribe('scope_reached', () => {
+        schedulePipelineStatusRefresh(100)
+      }),
       websocketService.subscribe('pipeline_complete', () => {
         invalidatePipelineStatusAndDashboard()
         invalidatePipelinePrompts()
@@ -683,7 +693,10 @@ const PipelineDashboardPage: React.FC = () => {
     state.phases.find((phase) => phase.status === 'in_progress')?.progress || 0
   )
 
-  const currentPhase = state.phases.find((p) => p.status === 'in_progress')
+  const currentPhase =
+    state.phases.find((phase) => phase.id === (pipelineRealtime.currentPhase || dashboardData?.pipeline.current_phase)) ||
+    state.phases.find((phase) => phase.status === 'in_progress') ||
+    null
   const completedShots = state.shots.filter((s) => s.status === 'complete').length
   const currentPipelineStatus = dashboardData?.pipeline.status || null
   const primaryAction = getPipelinePrimaryActionState(currentPipelineStatus)

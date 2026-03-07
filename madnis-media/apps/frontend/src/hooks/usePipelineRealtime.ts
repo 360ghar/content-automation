@@ -6,6 +6,7 @@ import type { ActivityEntry, CurrentOperation, ShotProgress } from '@/types'
 import { usePipelineStore } from '@/stores/pipelineStore'
 import { resolveArtifactTextContent, usePipelineChatStore } from '@/stores/pipelineChatStore'
 import {
+  isBoundaryPipelineStatus,
   isTerminalPipelineStatus,
   normalizePipelineProgress,
   shouldClearLiveGenerationsFromSeed,
@@ -156,6 +157,17 @@ export function usePipelineRealtime(
     setTotalCost((current) => (current === nextTotalCost ? current : nextTotalCost))
   }, [])
 
+  const clearTransientRealtimeState = useCallback(() => {
+    setLiveGenerations([])
+    setCheckpointRequiredIfChanged(null)
+    setPipelineErrorIfChanged(null)
+    setEstimatedTimeRemainingIfChanged(0)
+  }, [
+    setCheckpointRequiredIfChanged,
+    setEstimatedTimeRemainingIfChanged,
+    setPipelineErrorIfChanged,
+  ])
+
   useEffect(() => {
     if (!statusSeed) return
 
@@ -174,14 +186,18 @@ export function usePipelineRealtime(
       setLiveGenerations([])
     }
 
-    if (isTerminalPipelineStatus(statusSeed.status)) {
+    if (isTerminalPipelineStatus(statusSeed.status) || isBoundaryPipelineStatus(statusSeed.status)) {
       setEstimatedTimeRemainingIfChanged(0)
     }
 
-    if (statusSeed.status === PipelineStatus.COMPLETED) {
+    if (
+      statusSeed.status === PipelineStatus.COMPLETED ||
+      isBoundaryPipelineStatus(statusSeed.status)
+    ) {
       setPipelineErrorIfChanged(null)
     }
   }, [
+    clearTransientRealtimeState,
     setEstimatedTimeRemainingIfChanged,
     setCheckpointRequiredIfChanged,
     setCurrentPhaseIfChanged,
@@ -239,11 +255,8 @@ export function usePipelineRealtime(
         )
       })),
       websocketService.subscribe('pipeline_complete', safeHandler(() => {
-        setLiveGenerations([])
-        setCheckpointRequiredIfChanged(null)
-        setPipelineErrorIfChanged(null)
+        clearTransientRealtimeState()
         setProgressIfChanged(100)
-        setEstimatedTimeRemainingIfChanged(0)
         pushActivity(toActivityEntry('success', 'Pipeline completed'))
       })),
       websocketService.subscribe('pipeline_error', safeHandler((payload) => {
@@ -319,6 +332,8 @@ export function usePipelineRealtime(
         const next = (data.next_stage || data.next) ? String(data.next_stage || data.next) : null
         const canContinue = data.can_continue === true
 
+        clearTransientRealtimeState()
+
         if (completed) {
           usePipelineStore.getState().addCompletedStage(completed)
           if (next) {
@@ -334,6 +349,8 @@ export function usePipelineRealtime(
         const completed = String(data.completed_stage || data.completed || data.stage || '')
         const next = (data.next_stage || data.next) ? String(data.next_stage || data.next) : null
         const canContinue = data.can_continue === true
+
+        clearTransientRealtimeState()
 
         if (completed) {
           usePipelineStore.getState().addCompletedStage(completed)
@@ -425,6 +442,7 @@ export function usePipelineRealtime(
       websocketService.disconnect()
     }
   }, [
+    clearTransientRealtimeState,
     projectId,
     pushActivity,
     setCheckpointRequiredIfChanged,

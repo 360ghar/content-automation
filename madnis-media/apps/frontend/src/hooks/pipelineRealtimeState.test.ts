@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { PipelineStatus } from '@madnis-media/shared'
 
 import {
+  isBoundaryPipelineStatus,
   isTerminalPipelineStatus,
   normalizePipelineProgress,
   shouldClearLiveGenerationsFromSeed,
@@ -38,6 +39,12 @@ test('isTerminalPipelineStatus only flags completed, failed, and cancelled state
   assert.equal(isTerminalPipelineStatus(PipelineStatus.CHECKPOINT), false)
 })
 
+test('isBoundaryPipelineStatus flags stage_complete and scope_reached as boundary states', () => {
+  assert.equal(isBoundaryPipelineStatus(PipelineStatus.STAGE_COMPLETE), true)
+  assert.equal(isBoundaryPipelineStatus(PipelineStatus.SCOPE_REACHED), true)
+  assert.equal(isBoundaryPipelineStatus(PipelineStatus.RUNNING), false)
+})
+
 test('shouldClearLiveGenerationsFromSeed clears transient items for paused or terminal seeds', () => {
   assert.equal(
     shouldClearLiveGenerationsFromSeed({
@@ -49,6 +56,20 @@ test('shouldClearLiveGenerationsFromSeed clears transient items for paused or te
   assert.equal(
     shouldClearLiveGenerationsFromSeed({
       status: PipelineStatus.COMPLETED,
+      live_generations: undefined,
+    }),
+    true
+  )
+  assert.equal(
+    shouldClearLiveGenerationsFromSeed({
+      status: PipelineStatus.STAGE_COMPLETE,
+      live_generations: [],
+    }),
+    true
+  )
+  assert.equal(
+    shouldClearLiveGenerationsFromSeed({
+      status: PipelineStatus.SCOPE_REACHED,
       live_generations: undefined,
     }),
     true

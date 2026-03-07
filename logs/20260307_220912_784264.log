@@ -14,3 +14,43 @@
 2026-03-07 22:09:14,350 | INFO     | ws                   | WebSocket connection requested | project_id=e42639ae-40cb-4fef-80a1-a40d6f511837
 2026-03-07 22:09:14,833 | INFO     | ws                   | WebSocket authenticated | project_id=e42639ae-40cb-4fef-80a1-a40d6f511837 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
 2026-03-07 22:09:14,835 | INFO     | websocket            | WebSocket connected for project e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 22:38:14,296 | INFO     | ws                   | Client disconnected from project e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 22:38:14,297 | INFO     | websocket            | WebSocket disconnected from project e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 22:38:14,357 | INFO     | main                 | OPTIONS /projects/e42639ae-40cb-4fef-80a1-a40d6f511837 -> 200 (2.96 ms)
+2026-03-07 22:38:14,361 | INFO     | main                 | OPTIONS /projects/e42639ae-40cb-4fef-80a1-a40d6f511837/pipeline/status -> 200 (5.53 ms)
+2026-03-07 22:38:14,365 | INFO     | ws                   | WebSocket connection requested | project_id=e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 22:38:17,221 | INFO     | ws                   | WebSocket authenticated | project_id=e42639ae-40cb-4fef-80a1-a40d6f511837 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 22:38:17,223 | INFO     | websocket            | WebSocket connected for project e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 22:38:17,226 | INFO     | main                 | OPTIONS /projects/e42639ae-40cb-4fef-80a1-a40d6f511837/assets -> 200 (2870.35 ms)
+2026-03-07 22:38:17,227 | WARNING  | websocket            | Failed to send personal message: 
+2026-03-07 22:38:17,231 | INFO     | ws                   | WebSocket connection requested | project_id=e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 22:38:17,739 | INFO     | ws                   | WebSocket authenticated | project_id=e42639ae-40cb-4fef-80a1-a40d6f511837 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 22:38:17,740 | INFO     | websocket            | WebSocket connected for project e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 22:38:17,742 | INFO     | ws                   | Client disconnected from project e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 22:38:17,743 | INFO     | websocket            | WebSocket disconnected from project e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 22:38:17,744 | INFO     | main                 | OPTIONS /projects/e42639ae-40cb-4fef-80a1-a40d6f511837/messages -> 200 (518.65 ms)
+2026-03-07 22:38:18,345 | INFO     | projects             | Fetching project details | project_id=e42639ae-40cb-4fef-80a1-a40d6f511837 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 22:38:18,754 | INFO     | pipeline             | Fetching pipeline status | project_id=e42639ae-40cb-4fef-80a1-a40d6f511837 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 22:38:19,220 | INFO     | main                 | GET /projects/e42639ae-40cb-4fef-80a1-a40d6f511837 -> 200 (1477.64 ms)
+2026-03-07 22:38:19,221 | INFO     | main                 | GET /projects/e42639ae-40cb-4fef-80a1-a40d6f511837/pipeline/status -> 200 (1472.36 ms)
+2026-03-07 22:38:19,224 | INFO     | assets               | Listing assets | project_id=e42639ae-40cb-4fef-80a1-a40d6f511837 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 22:38:19,637 | INFO     | assets               | Assets listed | count=0 page=1 project_id=e42639ae-40cb-4fef-80a1-a40d6f511837 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 22:38:19,641 | INFO     | chat                 | Fetching chat history | page=1 project_id=e42639ae-40cb-4fef-80a1-a40d6f511837 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 22:38:20,253 | INFO     | chat                 | Chat history fetched | count=2 project_id=e42639ae-40cb-4fef-80a1-a40d6f511837 user_id=f8d3ed70-f8b5-436f-ac8a-b2b8b0997e22
+2026-03-07 22:38:20,255 | INFO     | main                 | GET /projects/e42639ae-40cb-4fef-80a1-a40d6f511837/assets -> 200 (2503.46 ms)
+2026-03-07 22:38:20,257 | INFO     | main                 | GET /projects/e42639ae-40cb-4fef-80a1-a40d6f511837/messages -> 200 (2501.56 ms)
+2026-03-07 23:02:15,799 | INFO     | ws                   | Client disconnected from project e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 23:02:15,800 | INFO     | websocket            | WebSocket disconnected from project e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 23:02:15,802 | INFO     | main                 | OPTIONS /projects/e42639ae-40cb-4fef-80a1-a40d6f511837 -> 200 (1.49 ms)
+2026-03-07 23:02:15,803 | INFO     | main                 | OPTIONS /projects/e42639ae-40cb-4fef-80a1-a40d6f511837/pipeline/status -> 200 (1.89 ms)
+2026-03-07 23:02:15,804 | INFO     | ws                   | WebSocket connection requested | project_id=e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 23:02:17,022 | WARNING  | supabase             | Supabase token validation failed | error=invalid JWT: unable to parse or verify signature, token has invalid claims: token is expired
+2026-03-07 23:02:17,023 | WARNING  | ws                   | WebSocket auth failed: invalid token | project_id=e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 23:02:17,023 | WARNING  | ws                   | WebSocket authentication failed | project_id=e42639ae-40cb-4fef-80a1-a40d6f511837
+2026-03-07 23:02:17,024 | INFO     | main                 | OPTIONS /projects/e42639ae-40cb-4fef-80a1-a40d6f511837/assets -> 200 (1223.25 ms)
+2026-03-07 23:02:17,223 | WARNING  | supabase             | Supabase token validation failed | error=invalid JWT: unable to parse or verify signature, token has invalid claims: token is expired
+2026-03-07 23:02:17,227 | INFO     | main                 | GET /projects/e42639ae-40cb-4fef-80a1-a40d6f511837 -> 401 (201.19 ms)
+2026-03-07 23:02:17,433 | WARNING  | supabase             | Supabase token validation failed | error=invalid JWT: unable to parse or verify signature, token has invalid claims: token is expired
+2026-03-07 23:02:17,625 | WARNING  | supabase             | Supabase token validation failed | error=invalid JWT: unable to parse or verify signature, token has invalid claims: token is expired
+2026-03-07 23:02:17,627 | INFO     | main                 | GET /projects/e42639ae-40cb-4fef-80a1-a40d6f511837/assets -> 401 (597.96 ms)
+2026-03-07 23:02:17,627 | INFO     | main                 | GET /projects/e42639ae-40cb-4fef-80a1-a40d6f511837/pipeline/status -> 401 (598.22 ms)

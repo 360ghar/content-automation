@@ -1,0 +1,452 @@
+2026-03-07 22:44:14,611 | INFO     | logger               | Session file logging enabled | session_log_path=/Users/sakshammittal/Documents/temp/content-generation/logs/20260307_224414_611428.log
+2026-03-07 22:44:14,611 | INFO     | main                 | Starting Madnis Media in development mode
+2026-03-07 22:44:14,611 | INFO     | main                 | Initializing application...
+2026-03-07 22:44:14,742 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=4a664410-3f30-4917-9bcd-573df288159e status=checkpoint
+2026-03-07 22:44:14,742 | INFO     | orchestrator         | Pipeline resume requested | project_id=4a664410-3f30-4917-9bcd-573df288159e
+2026-03-07 22:44:14,793 | INFO     | supabase             | Supabase client initialized
+2026-03-07 22:44:14,797 | INFO     | supabase             | Supabase admin client initialized
+2026-03-07 22:44:15,669 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1 status=running
+2026-03-07 22:44:15,670 | INFO     | orchestrator         | Pipeline resume requested | project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1
+2026-03-07 22:44:15,906 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=c9f37400-8350-430a-bc1f-634a0cfc509b status=running
+2026-03-07 22:44:15,907 | INFO     | orchestrator         | Pipeline resume requested | project_id=c9f37400-8350-430a-bc1f-634a0cfc509b
+2026-03-07 22:44:16,103 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=225445fb-638b-4bbb-830a-58ae5d6b907b status=checkpoint
+2026-03-07 22:44:16,104 | INFO     | orchestrator         | Pipeline resume requested | project_id=225445fb-638b-4bbb-830a-58ae5d6b907b
+2026-03-07 22:44:16,325 | INFO     | auth                 | Signup requested | email=frontend@example.com
+2026-03-07 22:44:16,326 | INFO     | auth                 | Creating missing user profile | user_id=8fcd831d-da3e-46f5-9936-d92b69584903
+2026-03-07 22:44:16,327 | INFO     | auth                 | Signup completed successfully | user_id=8fcd831d-da3e-46f5-9936-d92b69584903
+2026-03-07 22:44:16,328 | INFO     | main                 | POST /auth/signup -> 201 (23.63 ms)
+2026-03-07 22:44:16,330 | INFO     | main                 | Shutting down application...
+2026-03-07 22:44:16,333 | INFO     | main                 | Starting Madnis Media in development mode
+2026-03-07 22:44:16,333 | INFO     | main                 | Initializing application...
+2026-03-07 22:44:16,388 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=4a664410-3f30-4917-9bcd-573df288159e status=checkpoint
+2026-03-07 22:44:16,388 | INFO     | orchestrator         | Pipeline resume requested | project_id=4a664410-3f30-4917-9bcd-573df288159e
+2026-03-07 22:44:16,590 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1 status=running
+2026-03-07 22:44:16,592 | INFO     | orchestrator         | Pipeline resume requested | project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1
+2026-03-07 22:44:16,818 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=c9f37400-8350-430a-bc1f-634a0cfc509b status=running
+2026-03-07 22:44:16,820 | INFO     | orchestrator         | Pipeline resume requested | project_id=c9f37400-8350-430a-bc1f-634a0cfc509b
+2026-03-07 22:44:17,017 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=225445fb-638b-4bbb-830a-58ae5d6b907b status=checkpoint
+2026-03-07 22:44:17,017 | INFO     | orchestrator         | Pipeline resume requested | project_id=225445fb-638b-4bbb-830a-58ae5d6b907b
+2026-03-07 22:44:17,225 | INFO     | auth                 | Signup requested | email=login-bootstrap@example.com
+2026-03-07 22:44:17,226 | INFO     | auth                 | Creating missing user profile | user_id=a418408e-75d2-4b66-9f4b-b27cba4ab0f4
+2026-03-07 22:44:17,227 | INFO     | auth                 | Signup completed successfully | user_id=a418408e-75d2-4b66-9f4b-b27cba4ab0f4
+2026-03-07 22:44:17,228 | INFO     | main                 | POST /auth/signup -> 201 (4.77 ms)
+2026-03-07 22:44:17,231 | INFO     | auth                 | Login requested | email=login-bootstrap@example.com
+2026-03-07 22:44:17,232 | INFO     | auth                 | Login successful | user_id=a418408e-75d2-4b66-9f4b-b27cba4ab0f4
+2026-03-07 22:44:17,232 | INFO     | main                 | POST /auth/login -> 200 (3.50 ms)
+2026-03-07 22:44:17,234 | INFO     | main                 | Shutting down application...
+2026-03-07 22:44:17,237 | INFO     | main                 | Starting Madnis Media in development mode
+2026-03-07 22:44:17,237 | INFO     | main                 | Initializing application...
+2026-03-07 22:44:17,273 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=4a664410-3f30-4917-9bcd-573df288159e status=checkpoint
+2026-03-07 22:44:17,273 | INFO     | orchestrator         | Pipeline resume requested | project_id=4a664410-3f30-4917-9bcd-573df288159e
+2026-03-07 22:44:17,475 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1 status=running
+2026-03-07 22:44:17,476 | INFO     | orchestrator         | Pipeline resume requested | project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1
+2026-03-07 22:44:17,676 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=c9f37400-8350-430a-bc1f-634a0cfc509b status=running
+2026-03-07 22:44:17,677 | INFO     | orchestrator         | Pipeline resume requested | project_id=c9f37400-8350-430a-bc1f-634a0cfc509b
+2026-03-07 22:44:17,872 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=225445fb-638b-4bbb-830a-58ae5d6b907b status=checkpoint
+2026-03-07 22:44:17,872 | INFO     | orchestrator         | Pipeline resume requested | project_id=225445fb-638b-4bbb-830a-58ae5d6b907b
+2026-03-07 22:44:18,072 | INFO     | auth                 | Signup requested | email=duplicate@example.com
+2026-03-07 22:44:18,073 | INFO     | auth                 | Creating missing user profile | user_id=79be5def-105d-403c-90bb-f54c6fad93e5
+2026-03-07 22:44:18,074 | INFO     | auth                 | Signup completed successfully | user_id=79be5def-105d-403c-90bb-f54c6fad93e5
+2026-03-07 22:44:18,075 | INFO     | main                 | POST /auth/signup -> 201 (3.93 ms)
+2026-03-07 22:44:18,076 | INFO     | auth                 | Signup requested | email=duplicate@example.com
+2026-03-07 22:44:18,078 | INFO     | main                 | POST /auth/signup -> 409 (2.07 ms)
+2026-03-07 22:44:18,079 | INFO     | main                 | Shutting down application...
+2026-03-07 22:44:18,081 | INFO     | main                 | Starting Madnis Media in development mode
+2026-03-07 22:44:18,081 | INFO     | main                 | Initializing application...
+2026-03-07 22:44:18,104 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=4a664410-3f30-4917-9bcd-573df288159e status=checkpoint
+2026-03-07 22:44:18,105 | INFO     | orchestrator         | Pipeline resume requested | project_id=4a664410-3f30-4917-9bcd-573df288159e
+2026-03-07 22:44:18,323 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1 status=running
+2026-03-07 22:44:18,324 | INFO     | orchestrator         | Pipeline resume requested | project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1
+2026-03-07 22:44:18,515 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=c9f37400-8350-430a-bc1f-634a0cfc509b status=running
+2026-03-07 22:44:18,516 | INFO     | orchestrator         | Pipeline resume requested | project_id=c9f37400-8350-430a-bc1f-634a0cfc509b
+2026-03-07 22:44:18,714 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=225445fb-638b-4bbb-830a-58ae5d6b907b status=checkpoint
+2026-03-07 22:44:18,715 | INFO     | orchestrator         | Pipeline resume requested | project_id=225445fb-638b-4bbb-830a-58ae5d6b907b
+2026-03-07 22:44:18,919 | INFO     | auth                 | Signup requested | email=logout@example.com
+2026-03-07 22:44:18,920 | INFO     | auth                 | Creating missing user profile | user_id=b31d0599-695b-4ca8-a483-16ec35f7e6ae
+2026-03-07 22:44:18,921 | INFO     | auth                 | Signup completed successfully | user_id=b31d0599-695b-4ca8-a483-16ec35f7e6ae
+2026-03-07 22:44:18,922 | INFO     | main                 | POST /auth/signup -> 201 (4.15 ms)
+2026-03-07 22:44:18,925 | INFO     | auth                 | Logout requested | user_id=b31d0599-695b-4ca8-a483-16ec35f7e6ae
+2026-03-07 22:44:18,925 | INFO     | main                 | POST /auth/logout -> 200 (2.60 ms)
+2026-03-07 22:44:18,929 | INFO     | main                 | GET /auth/me -> 401 (2.56 ms)
+2026-03-07 22:44:18,930 | INFO     | main                 | Shutting down application...
+2026-03-07 22:44:18,933 | INFO     | main                 | Starting Madnis Media in development mode
+2026-03-07 22:44:18,933 | INFO     | main                 | Initializing application...
+2026-03-07 22:44:18,967 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=4a664410-3f30-4917-9bcd-573df288159e status=checkpoint
+2026-03-07 22:44:18,967 | INFO     | orchestrator         | Pipeline resume requested | project_id=4a664410-3f30-4917-9bcd-573df288159e
+2026-03-07 22:44:19,158 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1 status=running
+2026-03-07 22:44:19,158 | INFO     | orchestrator         | Pipeline resume requested | project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1
+2026-03-07 22:44:19,352 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=c9f37400-8350-430a-bc1f-634a0cfc509b status=running
+2026-03-07 22:44:19,353 | INFO     | orchestrator         | Pipeline resume requested | project_id=c9f37400-8350-430a-bc1f-634a0cfc509b
+2026-03-07 22:44:19,555 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=225445fb-638b-4bbb-830a-58ae5d6b907b status=checkpoint
+2026-03-07 22:44:19,556 | INFO     | orchestrator         | Pipeline resume requested | project_id=225445fb-638b-4bbb-830a-58ae5d6b907b
+2026-03-07 22:44:19,756 | INFO     | auth                 | Signup requested | email=forgot@example.com
+2026-03-07 22:44:19,757 | INFO     | auth                 | Creating missing user profile | user_id=4946e69b-beac-4609-bd42-2a36aebd04bf
+2026-03-07 22:44:19,758 | INFO     | auth                 | Signup completed successfully | user_id=4946e69b-beac-4609-bd42-2a36aebd04bf
+2026-03-07 22:44:19,758 | INFO     | main                 | POST /auth/signup -> 201 (4.01 ms)
+2026-03-07 22:44:19,760 | INFO     | auth                 | Forgot password requested | email=forgot@example.com
+2026-03-07 22:44:19,761 | INFO     | main                 | POST /auth/forgot-password -> 200 (1.60 ms)
+2026-03-07 22:44:19,762 | INFO     | main                 | Shutting down application...
+2026-03-07 22:44:19,765 | INFO     | main                 | Starting Madnis Media in development mode
+2026-03-07 22:44:19,766 | INFO     | main                 | Initializing application...
+2026-03-07 22:44:19,803 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=4a664410-3f30-4917-9bcd-573df288159e status=checkpoint
+2026-03-07 22:44:19,804 | INFO     | orchestrator         | Pipeline resume requested | project_id=4a664410-3f30-4917-9bcd-573df288159e
+2026-03-07 22:44:19,997 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1 status=running
+2026-03-07 22:44:19,998 | INFO     | orchestrator         | Pipeline resume requested | project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1
+2026-03-07 22:44:20,197 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=c9f37400-8350-430a-bc1f-634a0cfc509b status=running
+2026-03-07 22:44:20,197 | INFO     | orchestrator         | Pipeline resume requested | project_id=c9f37400-8350-430a-bc1f-634a0cfc509b
+2026-03-07 22:44:20,388 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=225445fb-638b-4bbb-830a-58ae5d6b907b status=checkpoint
+2026-03-07 22:44:20,390 | INFO     | orchestrator         | Pipeline resume requested | project_id=225445fb-638b-4bbb-830a-58ae5d6b907b
+2026-03-07 22:44:20,595 | INFO     | auth                 | Signup requested | email=recover@example.com
+2026-03-07 22:44:20,596 | INFO     | auth                 | Creating missing user profile | user_id=73faa8f3-c1a4-432d-ae3a-af481a979414
+2026-03-07 22:44:20,597 | INFO     | auth                 | Signup completed successfully | user_id=73faa8f3-c1a4-432d-ae3a-af481a979414
+2026-03-07 22:44:20,597 | INFO     | main                 | POST /auth/signup -> 201 (3.71 ms)
+2026-03-07 22:44:20,600 | INFO     | auth                 | Forgot password requested | email=recover@example.com
+2026-03-07 22:44:20,601 | INFO     | main                 | POST /auth/forgot-password -> 200 (1.85 ms)
+2026-03-07 22:44:20,603 | INFO     | auth                 | Reset password requested
+2026-03-07 22:44:20,603 | INFO     | main                 | POST /auth/reset-password -> 200 (1.28 ms)
+2026-03-07 22:44:20,605 | INFO     | auth                 | Login requested | email=recover@example.com
+2026-03-07 22:44:20,606 | INFO     | main                 | POST /auth/login -> 401 (2.02 ms)
+2026-03-07 22:44:20,607 | INFO     | auth                 | Login requested | email=recover@example.com
+2026-03-07 22:44:20,609 | INFO     | auth                 | Login successful | user_id=73faa8f3-c1a4-432d-ae3a-af481a979414
+2026-03-07 22:44:20,609 | INFO     | main                 | POST /auth/login -> 200 (2.26 ms)
+2026-03-07 22:44:20,610 | INFO     | main                 | Shutting down application...
+2026-03-07 22:44:20,612 | INFO     | main                 | Starting Madnis Media in development mode
+2026-03-07 22:44:20,612 | INFO     | main                 | Initializing application...
+2026-03-07 22:44:20,645 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=4a664410-3f30-4917-9bcd-573df288159e status=checkpoint
+2026-03-07 22:44:20,645 | INFO     | orchestrator         | Pipeline resume requested | project_id=4a664410-3f30-4917-9bcd-573df288159e
+2026-03-07 22:44:20,838 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1 status=running
+2026-03-07 22:44:20,839 | INFO     | orchestrator         | Pipeline resume requested | project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1
+2026-03-07 22:44:21,030 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=c9f37400-8350-430a-bc1f-634a0cfc509b status=running
+2026-03-07 22:44:21,030 | INFO     | orchestrator         | Pipeline resume requested | project_id=c9f37400-8350-430a-bc1f-634a0cfc509b
+2026-03-07 22:44:21,224 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=225445fb-638b-4bbb-830a-58ae5d6b907b status=checkpoint
+2026-03-07 22:44:21,224 | INFO     | orchestrator         | Pipeline resume requested | project_id=225445fb-638b-4bbb-830a-58ae5d6b907b
+2026-03-07 22:44:21,426 | INFO     | auth                 | Reset password requested
+2026-03-07 22:44:21,426 | WARNING  | main                 | HTTP exception handled | detail=Invalid or expired reset token error_code=AUTH_RESET_TOKEN_EXPIRED method=POST path=/auth/reset-password status_code=400
+2026-03-07 22:44:21,427 | INFO     | main                 | POST /auth/reset-password -> 400 (2.55 ms)
+2026-03-07 22:44:21,428 | INFO     | main                 | Shutting down application...
+2026-03-07 22:44:21,431 | INFO     | main                 | Starting Madnis Media in development mode
+2026-03-07 22:44:21,432 | INFO     | main                 | Initializing application...
+2026-03-07 22:44:21,468 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=4a664410-3f30-4917-9bcd-573df288159e status=checkpoint
+2026-03-07 22:44:21,468 | INFO     | orchestrator         | Pipeline resume requested | project_id=4a664410-3f30-4917-9bcd-573df288159e
+2026-03-07 22:44:21,660 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1 status=running
+2026-03-07 22:44:21,661 | INFO     | orchestrator         | Pipeline resume requested | project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1
+2026-03-07 22:44:21,851 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=c9f37400-8350-430a-bc1f-634a0cfc509b status=running
+2026-03-07 22:44:21,852 | INFO     | orchestrator         | Pipeline resume requested | project_id=c9f37400-8350-430a-bc1f-634a0cfc509b
+2026-03-07 22:44:22,047 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=225445fb-638b-4bbb-830a-58ae5d6b907b status=checkpoint
+2026-03-07 22:44:22,048 | INFO     | orchestrator         | Pipeline resume requested | project_id=225445fb-638b-4bbb-830a-58ae5d6b907b
+2026-03-07 22:44:22,250 | INFO     | main                 | GET /auth/me -> 401 (3.34 ms)
+2026-03-07 22:44:22,251 | INFO     | main                 | Shutting down application...
+2026-03-07 22:44:22,254 | INFO     | main                 | Starting Madnis Media in development mode
+2026-03-07 22:44:22,254 | INFO     | main                 | Initializing application...
+2026-03-07 22:44:22,292 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=4a664410-3f30-4917-9bcd-573df288159e status=checkpoint
+2026-03-07 22:44:22,292 | INFO     | orchestrator         | Pipeline resume requested | project_id=4a664410-3f30-4917-9bcd-573df288159e
+2026-03-07 22:44:22,485 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1 status=running
+2026-03-07 22:44:22,485 | INFO     | orchestrator         | Pipeline resume requested | project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1
+2026-03-07 22:44:22,677 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=c9f37400-8350-430a-bc1f-634a0cfc509b status=running
+2026-03-07 22:44:22,678 | INFO     | orchestrator         | Pipeline resume requested | project_id=c9f37400-8350-430a-bc1f-634a0cfc509b
+2026-03-07 22:44:22,870 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=225445fb-638b-4bbb-830a-58ae5d6b907b status=checkpoint
+2026-03-07 22:44:22,871 | INFO     | orchestrator         | Pipeline resume requested | project_id=225445fb-638b-4bbb-830a-58ae5d6b907b
+2026-03-07 22:44:23,070 | INFO     | auth                 | Signup requested | email=bad-password@example.com
+2026-03-07 22:44:23,070 | INFO     | auth                 | Creating missing user profile | user_id=29191cbf-7642-4331-95d5-6041794532ea
+2026-03-07 22:44:23,070 | INFO     | auth                 | Signup completed successfully | user_id=29191cbf-7642-4331-95d5-6041794532ea
+2026-03-07 22:44:23,071 | INFO     | main                 | POST /auth/signup -> 201 (2.86 ms)
+2026-03-07 22:44:23,073 | INFO     | auth                 | Login requested | email=bad-password@example.com
+2026-03-07 22:44:23,074 | INFO     | main                 | POST /auth/login -> 401 (2.09 ms)
+2026-03-07 22:44:23,075 | INFO     | main                 | Shutting down application...
+2026-03-07 22:44:23,077 | INFO     | main                 | Starting Madnis Media in development mode
+2026-03-07 22:44:23,077 | INFO     | main                 | Initializing application...
+2026-03-07 22:44:23,110 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=4a664410-3f30-4917-9bcd-573df288159e status=checkpoint
+2026-03-07 22:44:23,110 | INFO     | orchestrator         | Pipeline resume requested | project_id=4a664410-3f30-4917-9bcd-573df288159e
+2026-03-07 22:44:23,300 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1 status=running
+2026-03-07 22:44:23,301 | INFO     | orchestrator         | Pipeline resume requested | project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1
+2026-03-07 22:44:23,498 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=c9f37400-8350-430a-bc1f-634a0cfc509b status=running
+2026-03-07 22:44:23,499 | INFO     | orchestrator         | Pipeline resume requested | project_id=c9f37400-8350-430a-bc1f-634a0cfc509b
+2026-03-07 22:44:23,694 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=225445fb-638b-4bbb-830a-58ae5d6b907b status=checkpoint
+2026-03-07 22:44:23,695 | INFO     | orchestrator         | Pipeline resume requested | project_id=225445fb-638b-4bbb-830a-58ae5d6b907b
+2026-03-07 22:44:23,901 | INFO     | main                 | GET /projects/not-a-uuid -> 401 (5.30 ms)
+2026-03-07 22:44:23,903 | INFO     | main                 | Shutting down application...
+2026-03-07 22:44:23,905 | INFO     | main                 | Starting Madnis Media in development mode
+2026-03-07 22:44:23,906 | INFO     | main                 | Initializing application...
+2026-03-07 22:44:23,942 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=4a664410-3f30-4917-9bcd-573df288159e status=checkpoint
+2026-03-07 22:44:23,942 | INFO     | orchestrator         | Pipeline resume requested | project_id=4a664410-3f30-4917-9bcd-573df288159e
+2026-03-07 22:44:24,134 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1 status=running
+2026-03-07 22:44:24,134 | INFO     | orchestrator         | Pipeline resume requested | project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1
+2026-03-07 22:44:24,331 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=c9f37400-8350-430a-bc1f-634a0cfc509b status=running
+2026-03-07 22:44:24,332 | INFO     | orchestrator         | Pipeline resume requested | project_id=c9f37400-8350-430a-bc1f-634a0cfc509b
+2026-03-07 22:44:24,523 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=225445fb-638b-4bbb-830a-58ae5d6b907b status=checkpoint
+2026-03-07 22:44:24,523 | INFO     | orchestrator         | Pipeline resume requested | project_id=225445fb-638b-4bbb-830a-58ae5d6b907b
+2026-03-07 22:44:24,724 | INFO     | auth                 | Signup requested | email=search@example.com
+2026-03-07 22:44:24,725 | INFO     | auth                 | Creating missing user profile | user_id=42d6d4e5-c0d8-4061-a4df-1b14825b971b
+2026-03-07 22:44:24,726 | INFO     | auth                 | Signup completed successfully | user_id=42d6d4e5-c0d8-4061-a4df-1b14825b971b
+2026-03-07 22:44:24,727 | INFO     | main                 | POST /auth/signup -> 201 (4.36 ms)
+2026-03-07 22:44:24,731 | INFO     | projects             | Creating project | project_name=Alpha Launch user_id=42d6d4e5-c0d8-4061-a4df-1b14825b971b
+2026-03-07 22:44:24,731 | INFO     | projects             | Project created | project_id=49e7ee20-2b19-4ee2-a155-e33a9cb4b9ac user_id=42d6d4e5-c0d8-4061-a4df-1b14825b971b
+2026-03-07 22:44:24,732 | INFO     | main                 | POST /projects -> 201 (3.66 ms)
+2026-03-07 22:44:24,736 | INFO     | projects             | Creating project | project_name=Beta Launch user_id=42d6d4e5-c0d8-4061-a4df-1b14825b971b
+2026-03-07 22:44:24,736 | INFO     | projects             | Project created | project_id=9709aebe-124a-4ea9-b7bf-7b0e742eea0c user_id=42d6d4e5-c0d8-4061-a4df-1b14825b971b
+2026-03-07 22:44:24,737 | INFO     | main                 | POST /projects -> 201 (3.69 ms)
+2026-03-07 22:44:24,740 | INFO     | projects             | Creating project | project_name=Alpha Retrospective user_id=42d6d4e5-c0d8-4061-a4df-1b14825b971b
+2026-03-07 22:44:24,740 | INFO     | projects             | Project created | project_id=62d99a1a-5683-4926-b69b-7579de471bb7 user_id=42d6d4e5-c0d8-4061-a4df-1b14825b971b
+2026-03-07 22:44:24,741 | INFO     | main                 | POST /projects -> 201 (3.04 ms)
+2026-03-07 22:44:24,744 | INFO     | projects             | Listing projects | user_id=42d6d4e5-c0d8-4061-a4df-1b14825b971b
+2026-03-07 22:44:24,745 | INFO     | projects             | Projects listed | count=2 page=2 user_id=42d6d4e5-c0d8-4061-a4df-1b14825b971b
+2026-03-07 22:44:24,745 | INFO     | main                 | GET /projects -> 200 (3.91 ms)
+2026-03-07 22:44:24,746 | INFO     | main                 | Shutting down application...
+2026-03-07 22:44:24,748 | INFO     | main                 | Starting Madnis Media in development mode
+2026-03-07 22:44:24,748 | INFO     | main                 | Initializing application...
+2026-03-07 22:44:24,777 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=4a664410-3f30-4917-9bcd-573df288159e status=checkpoint
+2026-03-07 22:44:24,778 | INFO     | orchestrator         | Pipeline resume requested | project_id=4a664410-3f30-4917-9bcd-573df288159e
+2026-03-07 22:44:24,968 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1 status=running
+2026-03-07 22:44:24,968 | INFO     | orchestrator         | Pipeline resume requested | project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1
+2026-03-07 22:44:25,167 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=c9f37400-8350-430a-bc1f-634a0cfc509b status=running
+2026-03-07 22:44:25,167 | INFO     | orchestrator         | Pipeline resume requested | project_id=c9f37400-8350-430a-bc1f-634a0cfc509b
+2026-03-07 22:44:25,360 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=225445fb-638b-4bbb-830a-58ae5d6b907b status=checkpoint
+2026-03-07 22:44:25,360 | INFO     | orchestrator         | Pipeline resume requested | project_id=225445fb-638b-4bbb-830a-58ae5d6b907b
+2026-03-07 22:44:25,559 | INFO     | auth                 | Signup requested | email=stream@example.com
+2026-03-07 22:44:25,560 | INFO     | auth                 | Creating missing user profile | user_id=ed62c477-9f46-48eb-b4f1-435fb2aafd70
+2026-03-07 22:44:25,560 | INFO     | auth                 | Signup completed successfully | user_id=ed62c477-9f46-48eb-b4f1-435fb2aafd70
+2026-03-07 22:44:25,561 | INFO     | main                 | POST /auth/signup -> 201 (3.65 ms)
+2026-03-07 22:44:25,565 | INFO     | projects             | Creating project | project_name=Contract Project user_id=ed62c477-9f46-48eb-b4f1-435fb2aafd70
+2026-03-07 22:44:25,565 | INFO     | projects             | Project created | project_id=51dfb720-aafe-4188-b2b3-9fdd69ef1fbe user_id=ed62c477-9f46-48eb-b4f1-435fb2aafd70
+2026-03-07 22:44:25,566 | INFO     | main                 | POST /projects -> 201 (4.01 ms)
+2026-03-07 22:44:25,570 | INFO     | chat                 | Streaming chat message request received | project_id=51dfb720-aafe-4188-b2b3-9fdd69ef1fbe user_id=ed62c477-9f46-48eb-b4f1-435fb2aafd70
+2026-03-07 22:44:25,571 | INFO     | chat                 | Stream message received for project 51dfb720-aafe-4188-b2b3-9fdd69ef1fbe (content_length=12) | user_id=ed62c477-9f46-48eb-b4f1-435fb2aafd70
+2026-03-07 22:44:25,572 | INFO     | websocket            | Processing [51dfb720-aafe-4188-b2b3-9fdd69ef1fbe]: Streaming chat message persisted {'user_id': 'ed62c477-9f46-48eb-b4f1-435fb2aafd70'} | user_id=ed62c477-9f46-48eb-b4f1-435fb2aafd70
+2026-03-07 22:44:25,573 | INFO     | websocket            | Processing [51dfb720-aafe-4188-b2b3-9fdd69ef1fbe]: User message received for ideation processing {'message_length': 12, 'has_existing_idea_document': False} | user_id=ed62c477-9f46-48eb-b4f1-435fb2aafd70
+2026-03-07 22:44:25,584 | INFO     | ideation_chat_service | Ideation: analyzing initial idea for project 51dfb720-aafe-4188-b2b3-9fdd69ef1fbe | user_id=ed62c477-9f46-48eb-b4f1-435fb2aafd70
+2026-03-07 22:44:25,585 | INFO     | websocket            | Processing [51dfb720-aafe-4188-b2b3-9fdd69ef1fbe]: Analyzing initial idea {'project_id': '51dfb720-aafe-4188-b2b3-9fdd69ef1fbe'} | user_id=ed62c477-9f46-48eb-b4f1-435fb2aafd70
+2026-03-07 22:44:25,586 | INFO     | ideation             | Starting idea analysis | idea_len=12 user_id=ed62c477-9f46-48eb-b4f1-435fb2aafd70
+2026-03-07 22:44:37,930 | INFO     | ideation             | Idea analysis completed | total_confidence=0.48 user_id=ed62c477-9f46-48eb-b4f1-435fb2aafd70
+2026-03-07 22:44:37,934 | INFO     | ideation_chat_service | Ideation: initial analysis complete for project 51dfb720-aafe-4188-b2b3-9fdd69ef1fbe | user_id=ed62c477-9f46-48eb-b4f1-435fb2aafd70
+2026-03-07 22:44:37,935 | INFO     | ideation_chat_service | Ideation: confidence check for project 51dfb720-aafe-4188-b2b3-9fdd69ef1fbe — passed=False, total=0.48, gaps=['plot', 'characters', 'world', 'tone', 'audience', 'duration', 'technical'] | user_id=ed62c477-9f46-48eb-b4f1-435fb2aafd70
+2026-03-07 22:44:37,937 | INFO     | ideation             | Generating clarification questions | low_confidence_dims=['plot', 'characters', 'world', 'tone', 'audience', 'duration', 'technical'] max_questions=5 user_id=ed62c477-9f46-48eb-b4f1-435fb2aafd70
+2026-03-07 22:45:18,385 | INFO     | ideation             | Clarification questions generated | question_count=5 user_id=ed62c477-9f46-48eb-b4f1-435fb2aafd70
+2026-03-07 22:45:19,050 | INFO     | websocket            | Processing [51dfb720-aafe-4188-b2b3-9fdd69ef1fbe]: Clarification required before pipeline start {'total_confidence': 0.48, 'gap_dimensions': ['plot', 'characters', 'world', 'tone', 'audience', 'duration', 'technical'], 'questions': 5} | user_id=ed62c477-9f46-48eb-b4f1-435fb2aafd70
+2026-03-07 22:45:19,053 | INFO     | chat                 | Stream message processing complete for project 51dfb720-aafe-4188-b2b3-9fdd69ef1fbe (result_type=clarification_required) | user_id=ed62c477-9f46-48eb-b4f1-435fb2aafd70
+2026-03-07 22:45:19,056 | INFO     | main                 | POST /chat/51dfb720-aafe-4188-b2b3-9fdd69ef1fbe/stream -> 200 (53488.62 ms)
+2026-03-07 22:45:22,661 | INFO     | websocket            | Processing [51dfb720-aafe-4188-b2b3-9fdd69ef1fbe]: Streaming assistant response persisted {'response_type': 'clarification_required'} | user_id=ed62c477-9f46-48eb-b4f1-435fb2aafd70
+2026-03-07 22:45:22,663 | INFO     | chat                 | Streaming response completed | project_id=51dfb720-aafe-4188-b2b3-9fdd69ef1fbe user_id=ed62c477-9f46-48eb-b4f1-435fb2aafd70
+2026-03-07 22:45:22,669 | INFO     | main                 | Shutting down application...
+2026-03-07 22:45:22,676 | INFO     | main                 | Starting Madnis Media in development mode
+2026-03-07 22:45:22,676 | INFO     | main                 | Initializing application...
+2026-03-07 22:45:22,738 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=4a664410-3f30-4917-9bcd-573df288159e status=checkpoint
+2026-03-07 22:45:22,739 | INFO     | orchestrator         | Pipeline resume requested | project_id=4a664410-3f30-4917-9bcd-573df288159e
+2026-03-07 22:45:23,042 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1 status=running
+2026-03-07 22:45:23,043 | INFO     | orchestrator         | Pipeline resume requested | project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1
+2026-03-07 22:45:23,242 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=c9f37400-8350-430a-bc1f-634a0cfc509b status=running
+2026-03-07 22:45:23,243 | INFO     | orchestrator         | Pipeline resume requested | project_id=c9f37400-8350-430a-bc1f-634a0cfc509b
+2026-03-07 22:45:23,440 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=225445fb-638b-4bbb-830a-58ae5d6b907b status=checkpoint
+2026-03-07 22:45:23,441 | INFO     | orchestrator         | Pipeline resume requested | project_id=225445fb-638b-4bbb-830a-58ae5d6b907b
+2026-03-07 22:45:23,647 | INFO     | auth                 | Signup requested | email=pipeline@example.com
+2026-03-07 22:45:23,648 | INFO     | auth                 | Creating missing user profile | user_id=7212250d-44ae-4211-b5f4-06580ea1b861
+2026-03-07 22:45:23,649 | INFO     | auth                 | Signup completed successfully | user_id=7212250d-44ae-4211-b5f4-06580ea1b861
+2026-03-07 22:45:23,650 | INFO     | main                 | POST /auth/signup -> 201 (4.87 ms)
+2026-03-07 22:45:23,653 | INFO     | projects             | Creating project | project_name=Contract Project user_id=7212250d-44ae-4211-b5f4-06580ea1b861
+2026-03-07 22:45:23,654 | INFO     | projects             | Project created | project_id=87e77043-e689-49fc-81d1-61d09ee481a9 user_id=7212250d-44ae-4211-b5f4-06580ea1b861
+2026-03-07 22:45:23,654 | INFO     | main                 | POST /projects -> 201 (3.81 ms)
+2026-03-07 22:45:23,660 | INFO     | pipeline             | Starting pipeline | project_id=87e77043-e689-49fc-81d1-61d09ee481a9 user_id=7212250d-44ae-4211-b5f4-06580ea1b861
+2026-03-07 22:45:23,661 | INFO     | orchestrator         | Pipeline start requested | project_id=87e77043-e689-49fc-81d1-61d09ee481a9 user_id=7212250d-44ae-4211-b5f4-06580ea1b861
+2026-03-07 22:45:23,863 | INFO     | orchestrator         | Pipeline asyncio task created for project 87e77043-e689-49fc-81d1-61d09ee481a9 (task=Task-729) | user_id=7212250d-44ae-4211-b5f4-06580ea1b861
+2026-03-07 22:45:23,864 | INFO     | websocket            | Processing [87e77043-e689-49fc-81d1-61d09ee481a9]: Pipeline task scheduled {'phase': 'ideation'} | user_id=7212250d-44ae-4211-b5f4-06580ea1b861
+2026-03-07 22:45:24,064 | INFO     | pipeline             | Pipeline start submitted | phase=ideation project_id=87e77043-e689-49fc-81d1-61d09ee481a9 user_id=7212250d-44ae-4211-b5f4-06580ea1b861
+2026-03-07 22:45:24,066 | INFO     | orchestrator         | Pipeline execution loop started | project_id=87e77043-e689-49fc-81d1-61d09ee481a9 start_phase=ideation user_id=7212250d-44ae-4211-b5f4-06580ea1b861
+2026-03-07 22:45:24,456 | INFO     | orchestrator         | Pipeline phase started | phase=ideation project_id=87e77043-e689-49fc-81d1-61d09ee481a9 user_id=7212250d-44ae-4211-b5f4-06580ea1b861
+2026-03-07 22:45:24,988 | ERROR    | repository           | Repository operation failed | error={'message': 'insert or update on table "activity_log" violates foreign key constraint "activity_log_project_id_fkey"', 'code': '23503', 'hint': None, 'details': 'Key (project_id)=(87e77043-e689-49fc-81d1-61d09ee481a9) is not present in table "projects".'} keys=['category', 'details', 'event_type', 'message', 'project_id'] operation=create table=activity_log user_id=7212250d-44ae-4211-b5f4-06580ea1b861
+2026-03-07 22:45:25,038 | ERROR    | orchestrator         | Failed to persist activity log | event_type=phase_started project_id=87e77043-e689-49fc-81d1-61d09ee481a9 user_id=7212250d-44ae-4211-b5f4-06580ea1b861
+2026-03-07 22:45:25,598 | ERROR    | repository           | Repository operation failed | error={'message': 'insert or update on table "pipeline_audit_log" violates foreign key constraint "pipeline_audit_log_project_id_fkey"', 'code': '23503', 'hint': None, 'details': 'Key (project_id)=(87e77043-e689-49fc-81d1-61d09ee481a9) is not present in table "projects".'} keys=['action', 'error_message', 'inputs', 'metadata', 'outputs', 'phase', 'phase_name', 'project_id'] operation=create table=pipeline_audit_log user_id=7212250d-44ae-4211-b5f4-06580ea1b861
+2026-03-07 22:45:25,629 | ERROR    | orchestrator         | Failed to persist phase audit entry | action=started phase=ideation project_id=87e77043-e689-49fc-81d1-61d09ee481a9 user_id=7212250d-44ae-4211-b5f4-06580ea1b861
+2026-03-07 22:45:25,795 | INFO     | websocket            | Pipeline event phase_changed for project 87e77043-e689-49fc-81d1-61d09ee481a9 | user_id=7212250d-44ae-4211-b5f4-06580ea1b861
+2026-03-07 22:45:26,227 | INFO     | phases               | Phase0_Ideation: Starting ideation phase | project_id=87e77043-e689-49fc-81d1-61d09ee481a9 user_id=7212250d-44ae-4211-b5f4-06580ea1b861
+2026-03-07 22:45:26,235 | INFO     | ideation             | Starting idea analysis | idea_len=16 user_id=7212250d-44ae-4211-b5f4-06580ea1b861
+2026-03-07 22:45:26,238 | INFO     | main                 | POST /projects/87e77043-e689-49fc-81d1-61d09ee481a9/pipeline/start -> 200 (2582.55 ms)
+2026-03-07 22:45:26,246 | INFO     | pipeline             | Fetching pipeline status | project_id=87e77043-e689-49fc-81d1-61d09ee481a9 user_id=7212250d-44ae-4211-b5f4-06580ea1b861
+2026-03-07 22:45:26,444 | INFO     | main                 | GET /projects/87e77043-e689-49fc-81d1-61d09ee481a9/pipeline -> 200 (204.86 ms)
+2026-03-07 22:45:26,448 | INFO     | main                 | Shutting down application...
+2026-03-07 22:45:26,933 | ERROR    | repository           | Repository operation failed | error={'message': 'insert or update on table "activity_log" violates foreign key constraint "activity_log_project_id_fkey"', 'code': '23503', 'hint': None, 'details': 'Key (project_id)=(87e77043-e689-49fc-81d1-61d09ee481a9) is not present in table "projects".'} keys=['category', 'details', 'event_type', 'message', 'project_id'] operation=create table=activity_log user_id=7212250d-44ae-4211-b5f4-06580ea1b861
+2026-03-07 22:45:27,951 | ERROR    | orchestrator         | Failed to persist activity log | event_type=pipeline_cancelled project_id=87e77043-e689-49fc-81d1-61d09ee481a9 user_id=7212250d-44ae-4211-b5f4-06580ea1b861
+2026-03-07 22:45:29,389 | ERROR    | repository           | Repository operation failed | error={'message': 'insert or update on table "pipeline_audit_log" violates foreign key constraint "pipeline_audit_log_project_id_fkey"', 'code': '23503', 'hint': None, 'details': 'Key (project_id)=(87e77043-e689-49fc-81d1-61d09ee481a9) is not present in table "projects".'} keys=['action', 'error_message', 'inputs', 'metadata', 'outputs', 'phase', 'phase_name', 'project_id'] operation=create table=pipeline_audit_log user_id=7212250d-44ae-4211-b5f4-06580ea1b861
+2026-03-07 22:45:30,349 | ERROR    | orchestrator         | Failed to persist phase audit entry | action=cancelled phase=ideation project_id=87e77043-e689-49fc-81d1-61d09ee481a9 user_id=7212250d-44ae-4211-b5f4-06580ea1b861
+2026-03-07 22:45:31,412 | WARNING  | websocket            | Processing [87e77043-e689-49fc-81d1-61d09ee481a9]: Pipeline cancelled {'phase': 'ideation'} | user_id=7212250d-44ae-4211-b5f4-06580ea1b861
+2026-03-07 22:45:31,418 | INFO     | main                 | Starting Madnis Media in development mode
+2026-03-07 22:45:31,418 | INFO     | main                 | Initializing application...
+2026-03-07 22:45:31,456 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=4a664410-3f30-4917-9bcd-573df288159e status=checkpoint
+2026-03-07 22:45:31,456 | INFO     | orchestrator         | Pipeline resume requested | project_id=4a664410-3f30-4917-9bcd-573df288159e
+2026-03-07 22:45:31,653 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1 status=running
+2026-03-07 22:45:31,654 | INFO     | orchestrator         | Pipeline resume requested | project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1
+2026-03-07 22:45:31,850 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=c9f37400-8350-430a-bc1f-634a0cfc509b status=running
+2026-03-07 22:45:31,851 | INFO     | orchestrator         | Pipeline resume requested | project_id=c9f37400-8350-430a-bc1f-634a0cfc509b
+2026-03-07 22:45:32,050 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=225445fb-638b-4bbb-830a-58ae5d6b907b status=checkpoint
+2026-03-07 22:45:32,050 | INFO     | orchestrator         | Pipeline resume requested | project_id=225445fb-638b-4bbb-830a-58ae5d6b907b
+2026-03-07 22:45:32,256 | INFO     | auth                 | Signup requested | email=ws-owner@example.com
+2026-03-07 22:45:32,257 | INFO     | auth                 | Creating missing user profile | user_id=a4be874a-d102-4eb4-bdb1-cc6f41622b64
+2026-03-07 22:45:32,258 | INFO     | auth                 | Signup completed successfully | user_id=a4be874a-d102-4eb4-bdb1-cc6f41622b64
+2026-03-07 22:45:32,259 | INFO     | main                 | POST /auth/signup -> 201 (4.36 ms)
+2026-03-07 22:45:32,261 | INFO     | auth                 | Signup requested | email=ws-other@example.com
+2026-03-07 22:45:32,262 | INFO     | auth                 | Creating missing user profile | user_id=4667d907-79f5-4b37-9d76-d84686f872d4
+2026-03-07 22:45:32,262 | INFO     | auth                 | Signup completed successfully | user_id=4667d907-79f5-4b37-9d76-d84686f872d4
+2026-03-07 22:45:32,263 | INFO     | main                 | POST /auth/signup -> 201 (3.17 ms)
+2026-03-07 22:45:32,267 | INFO     | projects             | Creating project | project_name=WS Project user_id=a4be874a-d102-4eb4-bdb1-cc6f41622b64
+2026-03-07 22:45:32,268 | INFO     | projects             | Project created | project_id=70a11d81-8cdc-4a36-931d-c70598e94e51 user_id=a4be874a-d102-4eb4-bdb1-cc6f41622b64
+2026-03-07 22:45:32,268 | INFO     | main                 | POST /projects -> 201 (3.76 ms)
+2026-03-07 22:45:32,271 | INFO     | ws                   | WebSocket connection requested | project_id=70a11d81-8cdc-4a36-931d-c70598e94e51
+2026-03-07 22:45:32,272 | WARNING  | ws                   | WebSocket auth failed: missing token | project_id=70a11d81-8cdc-4a36-931d-c70598e94e51
+2026-03-07 22:45:32,272 | WARNING  | ws                   | WebSocket authentication failed | project_id=70a11d81-8cdc-4a36-931d-c70598e94e51
+2026-03-07 22:45:32,273 | INFO     | ws                   | WebSocket connection requested | project_id=70a11d81-8cdc-4a36-931d-c70598e94e51
+2026-03-07 22:45:32,274 | WARNING  | access               | Project access check failed: forbidden | project_id=70a11d81-8cdc-4a36-931d-c70598e94e51 user_id=4667d907-79f5-4b37-9d76-d84686f872d4
+2026-03-07 22:45:32,275 | WARNING  | ws                   | WebSocket auth failed: project access denied | project_id=70a11d81-8cdc-4a36-931d-c70598e94e51 user_id=4667d907-79f5-4b37-9d76-d84686f872d4
+2026-03-07 22:45:32,275 | WARNING  | ws                   | WebSocket authentication failed | project_id=70a11d81-8cdc-4a36-931d-c70598e94e51
+2026-03-07 22:45:32,276 | INFO     | ws                   | WebSocket connection requested | project_id=70a11d81-8cdc-4a36-931d-c70598e94e51
+2026-03-07 22:45:32,277 | INFO     | ws                   | WebSocket authenticated | project_id=70a11d81-8cdc-4a36-931d-c70598e94e51 user_id=a4be874a-d102-4eb4-bdb1-cc6f41622b64
+2026-03-07 22:45:32,278 | INFO     | websocket            | WebSocket connected for project 70a11d81-8cdc-4a36-931d-c70598e94e51
+2026-03-07 22:45:32,279 | INFO     | ws                   | Client disconnected from project 70a11d81-8cdc-4a36-931d-c70598e94e51
+2026-03-07 22:45:32,279 | INFO     | websocket            | WebSocket disconnected from project 70a11d81-8cdc-4a36-931d-c70598e94e51
+2026-03-07 22:45:32,280 | INFO     | main                 | Shutting down application...
+2026-03-07 22:45:32,282 | INFO     | main                 | Starting Madnis Media in development mode
+2026-03-07 22:45:32,282 | INFO     | main                 | Initializing application...
+2026-03-07 22:45:32,313 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=4a664410-3f30-4917-9bcd-573df288159e status=checkpoint
+2026-03-07 22:45:32,314 | INFO     | orchestrator         | Pipeline resume requested | project_id=4a664410-3f30-4917-9bcd-573df288159e
+2026-03-07 22:45:32,510 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1 status=running
+2026-03-07 22:45:32,511 | INFO     | orchestrator         | Pipeline resume requested | project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1
+2026-03-07 22:45:32,705 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=c9f37400-8350-430a-bc1f-634a0cfc509b status=running
+2026-03-07 22:45:32,705 | INFO     | orchestrator         | Pipeline resume requested | project_id=c9f37400-8350-430a-bc1f-634a0cfc509b
+2026-03-07 22:45:32,900 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=225445fb-638b-4bbb-830a-58ae5d6b907b status=checkpoint
+2026-03-07 22:45:32,901 | INFO     | orchestrator         | Pipeline resume requested | project_id=225445fb-638b-4bbb-830a-58ae5d6b907b
+2026-03-07 22:45:33,101 | INFO     | auth                 | Signup requested | email=ws-reconnect@example.com
+2026-03-07 22:45:33,102 | INFO     | auth                 | Creating missing user profile | user_id=b5b6d896-df93-474b-b92e-4d604e98e52c
+2026-03-07 22:45:33,102 | INFO     | auth                 | Signup completed successfully | user_id=b5b6d896-df93-474b-b92e-4d604e98e52c
+2026-03-07 22:45:33,103 | INFO     | main                 | POST /auth/signup -> 201 (3.08 ms)
+2026-03-07 22:45:33,106 | INFO     | projects             | Creating project | project_name=WS Reconnect user_id=b5b6d896-df93-474b-b92e-4d604e98e52c
+2026-03-07 22:45:33,106 | INFO     | projects             | Project created | project_id=617db208-a3b4-4a9e-88bd-8317cbad96a3 user_id=b5b6d896-df93-474b-b92e-4d604e98e52c
+2026-03-07 22:45:33,106 | INFO     | main                 | POST /projects -> 201 (2.72 ms)
+2026-03-07 22:45:33,107 | INFO     | ws                   | WebSocket connection requested | project_id=617db208-a3b4-4a9e-88bd-8317cbad96a3
+2026-03-07 22:45:33,109 | INFO     | ws                   | WebSocket authenticated | project_id=617db208-a3b4-4a9e-88bd-8317cbad96a3 user_id=b5b6d896-df93-474b-b92e-4d604e98e52c
+2026-03-07 22:45:33,109 | INFO     | websocket            | WebSocket connected for project 617db208-a3b4-4a9e-88bd-8317cbad96a3
+2026-03-07 22:45:33,111 | INFO     | ws                   | Client disconnected from project 617db208-a3b4-4a9e-88bd-8317cbad96a3
+2026-03-07 22:45:33,111 | INFO     | websocket            | WebSocket disconnected from project 617db208-a3b4-4a9e-88bd-8317cbad96a3
+2026-03-07 22:45:33,111 | INFO     | ws                   | WebSocket connection requested | project_id=617db208-a3b4-4a9e-88bd-8317cbad96a3
+2026-03-07 22:45:33,113 | INFO     | ws                   | WebSocket authenticated | project_id=617db208-a3b4-4a9e-88bd-8317cbad96a3 user_id=b5b6d896-df93-474b-b92e-4d604e98e52c
+2026-03-07 22:45:33,113 | INFO     | websocket            | WebSocket connected for project 617db208-a3b4-4a9e-88bd-8317cbad96a3
+2026-03-07 22:45:33,114 | INFO     | ws                   | Client disconnected from project 617db208-a3b4-4a9e-88bd-8317cbad96a3
+2026-03-07 22:45:33,115 | INFO     | websocket            | WebSocket disconnected from project 617db208-a3b4-4a9e-88bd-8317cbad96a3
+2026-03-07 22:45:33,115 | INFO     | main                 | Shutting down application...
+2026-03-07 22:45:33,117 | INFO     | main                 | Starting Madnis Media in development mode
+2026-03-07 22:45:33,117 | INFO     | main                 | Initializing application...
+2026-03-07 22:45:33,146 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=4a664410-3f30-4917-9bcd-573df288159e status=checkpoint
+2026-03-07 22:45:33,146 | INFO     | orchestrator         | Pipeline resume requested | project_id=4a664410-3f30-4917-9bcd-573df288159e
+2026-03-07 22:45:33,341 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1 status=running
+2026-03-07 22:45:33,342 | INFO     | orchestrator         | Pipeline resume requested | project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1
+2026-03-07 22:45:33,538 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=c9f37400-8350-430a-bc1f-634a0cfc509b status=running
+2026-03-07 22:45:33,539 | INFO     | orchestrator         | Pipeline resume requested | project_id=c9f37400-8350-430a-bc1f-634a0cfc509b
+2026-03-07 22:45:33,740 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=225445fb-638b-4bbb-830a-58ae5d6b907b status=checkpoint
+2026-03-07 22:45:33,741 | INFO     | orchestrator         | Pipeline resume requested | project_id=225445fb-638b-4bbb-830a-58ae5d6b907b
+2026-03-07 22:45:33,953 | INFO     | auth                 | Signup requested | email=generation-invalid@example.com
+2026-03-07 22:45:33,954 | INFO     | auth                 | Creating missing user profile | user_id=028fb404-6904-47d2-96c6-b177d7e8bb5b
+2026-03-07 22:45:33,955 | INFO     | auth                 | Signup completed successfully | user_id=028fb404-6904-47d2-96c6-b177d7e8bb5b
+2026-03-07 22:45:33,956 | INFO     | main                 | POST /auth/signup -> 201 (4.19 ms)
+2026-03-07 22:45:33,959 | INFO     | projects             | Creating project | project_name=Generation Invalid user_id=028fb404-6904-47d2-96c6-b177d7e8bb5b
+2026-03-07 22:45:33,960 | INFO     | projects             | Project created | project_id=8e119ff3-d460-43f9-820b-7481b632b23a user_id=028fb404-6904-47d2-96c6-b177d7e8bb5b
+2026-03-07 22:45:33,961 | INFO     | main                 | POST /projects -> 201 (3.81 ms)
+2026-03-07 22:45:33,967 | INFO     | generation           | Regenerating generation asset | asset_type=invalid_type project_id=8e119ff3-d460-43f9-820b-7481b632b23a user_id=028fb404-6904-47d2-96c6-b177d7e8bb5b
+2026-03-07 22:45:33,969 | WARNING  | generation           | Invalid regenerate asset_type | asset_type=invalid_type user_id=028fb404-6904-47d2-96c6-b177d7e8bb5b
+2026-03-07 22:45:33,969 | WARNING  | main                 | HTTP exception handled | detail=Invalid asset_type. Must be one of: ['style_frame', 'character', 'location', 'prop', 'shot_frame'] error_code=HTTP_ERROR method=POST path=/generation/regenerate-asset/8e119ff3-d460-43f9-820b-7481b632b23a status_code=400 user_id=028fb404-6904-47d2-96c6-b177d7e8bb5b
+2026-03-07 22:45:33,970 | INFO     | main                 | POST /generation/regenerate-asset/8e119ff3-d460-43f9-820b-7481b632b23a -> 400 (7.87 ms)
+2026-03-07 22:45:33,971 | INFO     | main                 | Shutting down application...
+2026-03-07 22:45:33,973 | INFO     | main                 | Starting Madnis Media in development mode
+2026-03-07 22:45:33,973 | INFO     | main                 | Initializing application...
+2026-03-07 22:45:34,006 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=4a664410-3f30-4917-9bcd-573df288159e status=checkpoint
+2026-03-07 22:45:34,006 | INFO     | orchestrator         | Pipeline resume requested | project_id=4a664410-3f30-4917-9bcd-573df288159e
+2026-03-07 22:45:34,201 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1 status=running
+2026-03-07 22:45:34,202 | INFO     | orchestrator         | Pipeline resume requested | project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1
+2026-03-07 22:45:34,400 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=c9f37400-8350-430a-bc1f-634a0cfc509b status=running
+2026-03-07 22:45:34,400 | INFO     | orchestrator         | Pipeline resume requested | project_id=c9f37400-8350-430a-bc1f-634a0cfc509b
+2026-03-07 22:45:34,595 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=225445fb-638b-4bbb-830a-58ae5d6b907b status=checkpoint
+2026-03-07 22:45:34,597 | INFO     | orchestrator         | Pipeline resume requested | project_id=225445fb-638b-4bbb-830a-58ae5d6b907b
+2026-03-07 22:45:34,804 | INFO     | auth                 | Signup requested | email=upload-type@example.com
+2026-03-07 22:45:34,805 | INFO     | auth                 | Creating missing user profile | user_id=682f91ef-abab-414a-9abe-76aa6c0a677e
+2026-03-07 22:45:34,806 | INFO     | auth                 | Signup completed successfully | user_id=682f91ef-abab-414a-9abe-76aa6c0a677e
+2026-03-07 22:45:34,806 | INFO     | main                 | POST /auth/signup -> 201 (4.23 ms)
+2026-03-07 22:45:34,810 | INFO     | projects             | Creating project | project_name=Upload Type user_id=682f91ef-abab-414a-9abe-76aa6c0a677e
+2026-03-07 22:45:34,810 | INFO     | projects             | Project created | project_id=c4d5516d-4f18-465c-8340-8b2ac51e3706 user_id=682f91ef-abab-414a-9abe-76aa6c0a677e
+2026-03-07 22:45:34,811 | INFO     | main                 | POST /projects -> 201 (3.32 ms)
+2026-03-07 22:45:34,822 | INFO     | assets               | Uploading new project asset | project_id=c4d5516d-4f18-465c-8340-8b2ac51e3706 upload_filename=payload.exe user_id=682f91ef-abab-414a-9abe-76aa6c0a677e
+2026-03-07 22:45:34,823 | WARNING  | assets               | Upload rejected due to unsupported content type | content_type=application/x-msdownload upload_filename=payload.exe user_id=682f91ef-abab-414a-9abe-76aa6c0a677e
+2026-03-07 22:45:34,824 | WARNING  | main                 | HTTP exception handled | detail=Unsupported file content type error_code=HTTP_ERROR method=POST path=/projects/c4d5516d-4f18-465c-8340-8b2ac51e3706/assets/upload status_code=400 user_id=682f91ef-abab-414a-9abe-76aa6c0a677e
+2026-03-07 22:45:34,824 | INFO     | main                 | POST /projects/c4d5516d-4f18-465c-8340-8b2ac51e3706/assets/upload -> 400 (11.82 ms)
+2026-03-07 22:45:34,825 | INFO     | main                 | Shutting down application...
+2026-03-07 22:45:34,827 | INFO     | main                 | Starting Madnis Media in development mode
+2026-03-07 22:45:34,827 | INFO     | main                 | Initializing application...
+2026-03-07 22:45:34,859 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=4a664410-3f30-4917-9bcd-573df288159e status=checkpoint
+2026-03-07 22:45:34,859 | INFO     | orchestrator         | Pipeline resume requested | project_id=4a664410-3f30-4917-9bcd-573df288159e
+2026-03-07 22:45:35,125 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1 status=running
+2026-03-07 22:45:35,126 | INFO     | orchestrator         | Pipeline resume requested | project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1
+2026-03-07 22:45:35,317 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=c9f37400-8350-430a-bc1f-634a0cfc509b status=running
+2026-03-07 22:45:35,318 | INFO     | orchestrator         | Pipeline resume requested | project_id=c9f37400-8350-430a-bc1f-634a0cfc509b
+2026-03-07 22:45:35,514 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=225445fb-638b-4bbb-830a-58ae5d6b907b status=checkpoint
+2026-03-07 22:45:35,515 | INFO     | orchestrator         | Pipeline resume requested | project_id=225445fb-638b-4bbb-830a-58ae5d6b907b
+2026-03-07 22:45:35,712 | INFO     | auth                 | Signup requested | email=upload-size@example.com
+2026-03-07 22:45:35,713 | INFO     | auth                 | Creating missing user profile | user_id=e9373b96-f88a-47a1-ab32-f93bd88df2c5
+2026-03-07 22:45:35,714 | INFO     | auth                 | Signup completed successfully | user_id=e9373b96-f88a-47a1-ab32-f93bd88df2c5
+2026-03-07 22:45:35,714 | INFO     | main                 | POST /auth/signup -> 201 (3.33 ms)
+2026-03-07 22:45:35,717 | INFO     | projects             | Creating project | project_name=Upload Size user_id=e9373b96-f88a-47a1-ab32-f93bd88df2c5
+2026-03-07 22:45:35,718 | INFO     | projects             | Project created | project_id=f2010be4-1b44-431b-8bd9-d838d88f4191 user_id=e9373b96-f88a-47a1-ab32-f93bd88df2c5
+2026-03-07 22:45:35,718 | INFO     | main                 | POST /projects -> 201 (3.12 ms)
+2026-03-07 22:45:35,724 | INFO     | assets               | Uploading new project asset | project_id=f2010be4-1b44-431b-8bd9-d838d88f4191 upload_filename=frame.png user_id=e9373b96-f88a-47a1-ab32-f93bd88df2c5
+2026-03-07 22:45:35,726 | WARNING  | main                 | HTTP exception handled | detail=Uploaded file exceeds the 8 byte limit error_code=HTTP_ERROR method=POST path=/projects/f2010be4-1b44-431b-8bd9-d838d88f4191/assets/upload status_code=413 user_id=e9373b96-f88a-47a1-ab32-f93bd88df2c5
+2026-03-07 22:45:35,727 | INFO     | main                 | POST /projects/f2010be4-1b44-431b-8bd9-d838d88f4191/assets/upload -> 413 (7.33 ms)
+2026-03-07 22:45:35,727 | INFO     | main                 | Shutting down application...
+2026-03-07 22:45:35,728 | INFO     | main                 | Starting Madnis Media in development mode
+2026-03-07 22:45:35,728 | INFO     | main                 | Initializing application...
+2026-03-07 22:45:35,760 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=4a664410-3f30-4917-9bcd-573df288159e status=checkpoint
+2026-03-07 22:45:35,761 | INFO     | orchestrator         | Pipeline resume requested | project_id=4a664410-3f30-4917-9bcd-573df288159e
+2026-03-07 22:45:35,957 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1 status=running
+2026-03-07 22:45:35,958 | INFO     | orchestrator         | Pipeline resume requested | project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1
+2026-03-07 22:45:36,254 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=c9f37400-8350-430a-bc1f-634a0cfc509b status=running
+2026-03-07 22:45:36,255 | INFO     | orchestrator         | Pipeline resume requested | project_id=c9f37400-8350-430a-bc1f-634a0cfc509b
+2026-03-07 22:45:36,453 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=225445fb-638b-4bbb-830a-58ae5d6b907b status=checkpoint
+2026-03-07 22:45:36,454 | INFO     | orchestrator         | Pipeline resume requested | project_id=225445fb-638b-4bbb-830a-58ae5d6b907b
+2026-03-07 22:45:36,672 | INFO     | auth                 | Signup requested | email=cross-project-regen@example.com
+2026-03-07 22:45:36,673 | INFO     | auth                 | Creating missing user profile | user_id=7a204a87-5244-4e3c-9711-91cc0a444a82
+2026-03-07 22:45:36,674 | INFO     | auth                 | Signup completed successfully | user_id=7a204a87-5244-4e3c-9711-91cc0a444a82
+2026-03-07 22:45:36,675 | INFO     | main                 | POST /auth/signup -> 201 (4.01 ms)
+2026-03-07 22:45:36,678 | INFO     | projects             | Creating project | project_name=Project A user_id=7a204a87-5244-4e3c-9711-91cc0a444a82
+2026-03-07 22:45:36,679 | INFO     | projects             | Project created | project_id=1c98eeff-15f3-4d5f-abf1-74aef172cebf user_id=7a204a87-5244-4e3c-9711-91cc0a444a82
+2026-03-07 22:45:36,679 | INFO     | main                 | POST /projects -> 201 (3.21 ms)
+2026-03-07 22:45:36,682 | INFO     | projects             | Creating project | project_name=Project B user_id=7a204a87-5244-4e3c-9711-91cc0a444a82
+2026-03-07 22:45:36,682 | INFO     | projects             | Project created | project_id=9437a07f-e1a0-4e3a-b7a2-d84d860cbafe user_id=7a204a87-5244-4e3c-9711-91cc0a444a82
+2026-03-07 22:45:36,683 | INFO     | main                 | POST /projects -> 201 (2.64 ms)
+2026-03-07 22:45:36,690 | INFO     | assets               | Uploading new project asset | project_id=9437a07f-e1a0-4e3a-b7a2-d84d860cbafe upload_filename=seed.png user_id=7a204a87-5244-4e3c-9711-91cc0a444a82
+2026-03-07 22:45:36,692 | WARNING  | assets               | File magic bytes don't match claimed content type | claimed_type=image/png file_path=storage/uploads/30ae106e-3a23-427d-a7b2-77420ee10d71_seed.png header_hex=736565642d6279746573 user_id=7a204a87-5244-4e3c-9711-91cc0a444a82
+2026-03-07 22:45:36,693 | INFO     | assets               | Project asset upload completed | asset_id=30ae106e-3a23-427d-a7b2-77420ee10d71 project_id=9437a07f-e1a0-4e3a-b7a2-d84d860cbafe user_id=7a204a87-5244-4e3c-9711-91cc0a444a82
+2026-03-07 22:45:36,693 | INFO     | main                 | POST /projects/9437a07f-e1a0-4e3a-b7a2-d84d860cbafe/assets/upload -> 200 (10.01 ms)
+2026-03-07 22:45:36,696 | INFO     | pipeline             | Regenerating selected assets | project_id=1c98eeff-15f3-4d5f-abf1-74aef172cebf user_id=7a204a87-5244-4e3c-9711-91cc0a444a82
+2026-03-07 22:45:36,697 | WARNING  | pipeline             | Skipping cross-project asset during regeneration | asset_id=30ae106e-3a23-427d-a7b2-77420ee10d71 asset_project_id=9437a07f-e1a0-4e3a-b7a2-d84d860cbafe project_id=1c98eeff-15f3-4d5f-abf1-74aef172cebf user_id=7a204a87-5244-4e3c-9711-91cc0a444a82
+2026-03-07 22:45:36,698 | INFO     | main                 | POST /projects/1c98eeff-15f3-4d5f-abf1-74aef172cebf/pipeline/assets/regenerate -> 404 (3.89 ms)
+2026-03-07 22:45:36,699 | INFO     | main                 | Shutting down application...
+2026-03-07 22:45:36,700 | INFO     | main                 | Starting Madnis Media in development mode
+2026-03-07 22:45:36,701 | INFO     | main                 | Initializing application...
+2026-03-07 22:45:36,727 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=4a664410-3f30-4917-9bcd-573df288159e status=checkpoint
+2026-03-07 22:45:36,728 | INFO     | orchestrator         | Pipeline resume requested | project_id=4a664410-3f30-4917-9bcd-573df288159e
+2026-03-07 22:45:36,920 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1 status=running
+2026-03-07 22:45:36,921 | INFO     | orchestrator         | Pipeline resume requested | project_id=892c7afd-62a3-4d1f-a47b-1d8b124b40c1
+2026-03-07 22:45:37,113 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=c9f37400-8350-430a-bc1f-634a0cfc509b status=running
+2026-03-07 22:45:37,113 | INFO     | orchestrator         | Pipeline resume requested | project_id=c9f37400-8350-430a-bc1f-634a0cfc509b
+2026-03-07 22:45:37,306 | INFO     | main                 | Restoring pipeline from bundle store | phase=ideation project_id=225445fb-638b-4bbb-830a-58ae5d6b907b status=checkpoint
+2026-03-07 22:45:37,307 | INFO     | orchestrator         | Pipeline resume requested | project_id=225445fb-638b-4bbb-830a-58ae5d6b907b
+2026-03-07 22:45:37,512 | INFO     | auth                 | Signup requested | email=asset-details-scope@example.com
+2026-03-07 22:45:37,513 | INFO     | auth                 | Creating missing user profile | user_id=946d1a74-997d-47a1-8b9a-965dd82be162
+2026-03-07 22:45:37,514 | INFO     | auth                 | Signup completed successfully | user_id=946d1a74-997d-47a1-8b9a-965dd82be162
+2026-03-07 22:45:37,515 | INFO     | main                 | POST /auth/signup -> 201 (4.01 ms)
+2026-03-07 22:45:37,519 | INFO     | projects             | Creating project | project_name=Scope A user_id=946d1a74-997d-47a1-8b9a-965dd82be162
+2026-03-07 22:45:37,520 | INFO     | projects             | Project created | project_id=43cd4301-762b-4457-8874-70f9728eb3c8 user_id=946d1a74-997d-47a1-8b9a-965dd82be162
+2026-03-07 22:45:37,520 | INFO     | main                 | POST /projects -> 201 (4.30 ms)
+2026-03-07 22:45:37,524 | INFO     | projects             | Creating project | project_name=Scope B user_id=946d1a74-997d-47a1-8b9a-965dd82be162
+2026-03-07 22:45:37,524 | INFO     | projects             | Project created | project_id=fe964b7c-6d96-4797-8a8a-85d6ac7493c9 user_id=946d1a74-997d-47a1-8b9a-965dd82be162
+2026-03-07 22:45:37,525 | INFO     | main                 | POST /projects -> 201 (3.17 ms)
+2026-03-07 22:45:37,532 | INFO     | assets               | Uploading new project asset | project_id=fe964b7c-6d96-4797-8a8a-85d6ac7493c9 upload_filename=seed.png user_id=946d1a74-997d-47a1-8b9a-965dd82be162
+2026-03-07 22:45:37,535 | WARNING  | assets               | File magic bytes don't match claimed content type | claimed_type=image/png file_path=storage/uploads/67bff3c4-32bd-4361-9ca3-dad0eefb629d_seed.png header_hex=736565642d6279746573 user_id=946d1a74-997d-47a1-8b9a-965dd82be162
+2026-03-07 22:45:37,536 | INFO     | assets               | Project asset upload completed | asset_id=67bff3c4-32bd-4361-9ca3-dad0eefb629d project_id=fe964b7c-6d96-4797-8a8a-85d6ac7493c9 user_id=946d1a74-997d-47a1-8b9a-965dd82be162
+2026-03-07 22:45:37,536 | INFO     | main                 | POST /projects/fe964b7c-6d96-4797-8a8a-85d6ac7493c9/assets/upload -> 200 (10.85 ms)
+2026-03-07 22:45:37,539 | INFO     | pipeline             | Fetching asset details | asset_id=67bff3c4-32bd-4361-9ca3-dad0eefb629d project_id=43cd4301-762b-4457-8874-70f9728eb3c8 user_id=946d1a74-997d-47a1-8b9a-965dd82be162
+2026-03-07 22:45:37,540 | INFO     | project_details_service | Getting asset details | asset_id=67bff3c4-32bd-4361-9ca3-dad0eefb629d project_id=43cd4301-762b-4457-8874-70f9728eb3c8 user_id=946d1a74-997d-47a1-8b9a-965dd82be162
+2026-03-07 22:45:37,752 | INFO     | main                 | GET /projects/43cd4301-762b-4457-8874-70f9728eb3c8/assets/67bff3c4-32bd-4361-9ca3-dad0eefb629d/details -> 404 (214.49 ms)
+2026-03-07 22:45:37,754 | INFO     | main                 | Shutting down application...
