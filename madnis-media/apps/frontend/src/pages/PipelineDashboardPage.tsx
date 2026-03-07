@@ -688,6 +688,9 @@ const PipelineDashboardPage: React.FC = () => {
   const currentPipelineStatus = dashboardData?.pipeline.status || null
   const primaryAction = getPipelinePrimaryActionState(currentPipelineStatus)
   const phaseBadgeLabel = getPipelinePhaseBadgeLabel(currentPipelineStatus, currentPhase?.name || null)
+  const getActionErrorMessage = (error: unknown, fallback: string) => (
+    error instanceof Error ? error.message : fallback
+  )
 
   const handlePause = async () => {
     if (!id) return
@@ -747,8 +750,15 @@ const PipelineDashboardPage: React.FC = () => {
 
   const handleRetryCurrent = async () => {
     if (!id || !currentPhase) return
-    await pipelineService.retryPhase(id, currentPhase.id as PipelinePhase)
-    invalidatePipelineStatusAndDashboard()
+    try {
+      await pipelineService.retryPhase(id, currentPhase.id as PipelinePhase)
+      invalidatePipelineStatusAndDashboard()
+    } catch (error) {
+      toast.error(
+        'Retry Failed',
+        getActionErrorMessage(error, 'Failed to retry the current pipeline phase.')
+      )
+    }
   }
 
   const handlePromptEdit = async (prompt: Prompt) => {
@@ -757,27 +767,41 @@ const PipelineDashboardPage: React.FC = () => {
     if (updatedText === null) return
     const text = updatedText.trim()
     if (!text || text === prompt.text.trim()) return
-    await pipelineService.updatePrompt(id, prompt.id, { text })
-    invalidatePipelinePrompts()
+    try {
+      await pipelineService.updatePrompt(id, prompt.id, { text })
+      invalidatePipelinePrompts()
+    } catch (error) {
+      toast.error(
+        'Prompt Update Failed',
+        getActionErrorMessage(error, 'Failed to save prompt changes.')
+      )
+    }
   }
 
   const handlePromptRegenerate = async (prompt: Prompt) => {
     if (!id || prompt.editable === false) return
     const feedback = window.prompt('Optional regeneration feedback', '')
-    await pipelineService.regeneratePrompt(id, prompt.id, feedback?.trim() || undefined)
-    pipelineRealtime.upsertLiveGeneration({
-      key: `shot_prompt_building:shot_prompt:${prompt.id}`,
-      phase: prompt.phase || 'shot_prompt_building',
-      item_type: 'shot_prompt',
-      item_id: prompt.id,
-      item_name: 'Regenerating prompt',
-      status: 'generating',
-      progress: 0,
-      prompt_text: prompt.text,
-      stream_text: feedback?.trim() || prompt.text,
-      updated_at: new Date().toISOString(),
-    })
-    invalidatePipelinePrompts()
+    try {
+      await pipelineService.regeneratePrompt(id, prompt.id, feedback?.trim() || undefined)
+      pipelineRealtime.upsertLiveGeneration({
+        key: `shot_prompt_building:shot_prompt:${prompt.id}`,
+        phase: prompt.phase || 'shot_prompt_building',
+        item_type: 'shot_prompt',
+        item_id: prompt.id,
+        item_name: 'Regenerating prompt',
+        status: 'generating',
+        progress: 0,
+        prompt_text: prompt.text,
+        stream_text: feedback?.trim() || prompt.text,
+        updated_at: new Date().toISOString(),
+      })
+      invalidatePipelinePrompts()
+    } catch (error) {
+      toast.error(
+        'Prompt Regeneration Failed',
+        getActionErrorMessage(error, 'Failed to regenerate the selected prompt.')
+      )
+    }
   }
 
   const handleAssetReplacement = async (asset: Asset) => {
@@ -789,9 +813,16 @@ const PipelineDashboardPage: React.FC = () => {
     input.onchange = async () => {
       const file = input.files?.[0]
       if (!file) return
-      await assetService.replaceAsset(id, asset.id, file)
-      queryClient.invalidateQueries({ queryKey: ['assets', 'list', id] })
-      invalidatePipelineStatusAndDashboard()
+      try {
+        await assetService.replaceAsset(id, asset.id, file)
+        queryClient.invalidateQueries({ queryKey: ['assets', 'list', id] })
+        invalidatePipelineStatusAndDashboard()
+      } catch (error) {
+        toast.error(
+          'Asset Update Failed',
+          getActionErrorMessage(error, 'Failed to replace the selected asset.')
+        )
+      }
     }
     input.click()
   }
@@ -931,8 +962,16 @@ const PipelineDashboardPage: React.FC = () => {
                   onBatchRegenerate={async (shots) => {
                     if (!shots.length) return
                     markShotsGenerating(shots.map((shot) => shot.id))
-                    await Promise.all(shots.map((shot) => shotService.regenerateShot(shot.id)))
-                    queryClient.invalidateQueries({ queryKey: ['shots', 'list', id] })
+                    try {
+                      await Promise.all(shots.map((shot) => shotService.regenerateShot(shot.id)))
+                      queryClient.invalidateQueries({ queryKey: ['shots', 'list', id] })
+                    } catch (error) {
+                      toast.error(
+                        'Shot Regeneration Failed',
+                        getActionErrorMessage(error, 'Failed to regenerate one or more shots.')
+                      )
+                      queryClient.invalidateQueries({ queryKey: ['shots', 'list', id] })
+                    }
                   }}
                 />
               </TabsContent>
@@ -959,8 +998,20 @@ const PipelineDashboardPage: React.FC = () => {
                   onRegenerate={async (asset) => {
                     if (!id) return
                     markAssetsStatus([asset.id], 'generating')
-                    await pipelineService.regenerateAssets(id, [asset.id], 'Please regenerate this asset.')
-                    invalidatePipelineStatusAndDashboard()
+                    try {
+                      await pipelineService.regenerateAssets(
+                        id,
+                        [asset.id],
+                        'Please regenerate this asset.'
+                      )
+                      invalidatePipelineStatusAndDashboard()
+                    } catch (error) {
+                      toast.error(
+                        'Asset Regeneration Failed',
+                        getActionErrorMessage(error, 'Failed to regenerate the selected asset.')
+                      )
+                      invalidatePipelineStatusAndDashboard()
+                    }
                   }}
                 />
               </TabsContent>
@@ -993,8 +1044,15 @@ const PipelineDashboardPage: React.FC = () => {
                 currentPhase={state.currentPhase}
                 onPhaseClick={async (phase) => {
                   if (phase.status === 'failed' && id) {
-                    await pipelineService.retryPhase(id, phase.id as PipelinePhase)
-                    invalidatePipelineStatusAndDashboard()
+                    try {
+                      await pipelineService.retryPhase(id, phase.id as PipelinePhase)
+                      invalidatePipelineStatusAndDashboard()
+                    } catch (error) {
+                      toast.error(
+                        'Retry Failed',
+                        getActionErrorMessage(error, 'Failed to retry the selected pipeline phase.')
+                      )
+                    }
                   }
                 }}
               />

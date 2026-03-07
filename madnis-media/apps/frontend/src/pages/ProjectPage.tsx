@@ -64,7 +64,10 @@ const ProjectPage: React.FC = () => {
     error: projectQueryError,
     isLoading: isProjectQueryLoading,
   } = useProject(id)
-  const { data: pipelineStatusData } = usePipelineStatus(id)
+  const {
+    data: pipelineStatusData,
+    error: pipelineStatusQueryError,
+  } = usePipelineStatus(id)
   const { data: projectAssets = [] } = useAssets(id)
 
   const messages = useChatStore((state) => state.messages)
@@ -82,6 +85,10 @@ const ProjectPage: React.FC = () => {
   const pipelineProjectId = usePipelineStore((state) => state.projectId)
 
   const pipelineRealtime = usePipelineRealtime(id, pipelineStatusData)
+  const pipelineStatusQueryMessage =
+    pipelineStatusQueryError instanceof Error
+      ? pipelineStatusQueryError.message
+      : null
   const currentPhase = (pipelineRealtime.currentPhase ||
     pipelineStatusData?.current_phase ||
     null) as PipelinePhase | null
@@ -624,6 +631,12 @@ const ProjectPage: React.FC = () => {
         {pipelineError && (
           <div className="shrink-0 border-b border-error-200 bg-error-50 px-4 py-2 text-sm text-error-700 dark:border-error-900 dark:bg-error-950/40 dark:text-error-300">
             {pipelineError}
+          </div>
+        )}
+
+        {!pipelineError && pipelineStatusQueryMessage && id && (
+          <div className="shrink-0 border-b border-warning-200 bg-warning-50 px-4 py-2 text-sm text-warning-800 dark:border-warning-900 dark:bg-warning-950/40 dark:text-warning-300">
+            Live pipeline status is temporarily unavailable, so progress may be outdated. {pipelineStatusQueryMessage}
           </div>
         )}
 
