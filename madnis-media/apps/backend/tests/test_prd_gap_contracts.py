@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
 
+import app.db as db_module
 from app.core.config import settings
 from app.pipeline.bundle_store import ProductionBundleStore
 from app.pipeline.orchestrator import (
@@ -155,6 +156,94 @@ def test_bundle_store_round_trip_supports_restart_recovery(tmp_path, monkeypatch
     recovered_orchestrator = PipelineOrchestrator()
     recovered = _run(recovered_orchestrator.get_context(project_id))
     assert recovered["shot_prompts"][0]["shot_id"] == "shot_restart"
+
+
+def test_save_status_updates_project_without_redundant_preflight_get(monkeypatch) -> None:
+    class StubProjectRepository:
+        def __init__(self) -> None:
+            self.update_calls: list[tuple[UUID, dict[str, object]]] = []
+
+        async def get(self, project_id: UUID) -> dict[str, object] | None:
+            raise AssertionError("_save_status should not preflight with repo.get()")
+
+        async def update(self, project_id: UUID, data: dict[str, object]) -> dict[str, object]:
+            self.update_calls.append((project_id, data))
+            return {"id": str(project_id), **data}
+
+    repo = StubProjectRepository()
+    monkeypatch.setattr(db_module, "get_project_repository", lambda: repo)
+
+    orchestrator = PipelineOrchestrator()
+    project_id = uuid4()
+    status = PipelineStatus(current_phase=Phase.VIDEO_GENERATION, status="running")
+
+    _run(orchestrator._save_status(project_id, status))
+
+    assert len(repo.update_calls) == 1
+    saved_project_id, saved_data = repo.update_calls[0]
+    assert saved_project_id == project_id
+    assert saved_data["status"] == "video_generation"
+    assert saved_data["pipeline_status"]["current_phase"] == Phase.VIDEO_GENERATION.value
+
+
+def test_persist_phase_outputs_saves_ideation_documents(monkeypatch) -> None:
+    class StubProjectRepository:
+        def __init__(self) -> None:
+            self.idea_documents: list[tuple[UUID, dict[str, object]]] = []
+            self.creative_briefs: list[tuple[UUID, dict[str, object]]] = []
+
+        async def save_idea_document(
+            self, project_id: UUID, idea_doc: dict[str, object]
+        ) -> dict[str, object]:
+            self.idea_documents.append((project_id, idea_doc))
+            return {"id": str(project_id), "idea_document": idea_doc}
+
+        async def save_creative_brief(
+            self, project_id: UUID, brief: dict[str, object]
+        ) -> dict[str, object]:
+            self.creative_briefs.append((project_id, brief))
+            return {"id": str(project_id), "creative_brief": brief}
+
+    repo = StubProjectRepository()
+    monkeypatch.setattr(db_module, "get_project_repository", lambda: repo)
+
+    orchestrator = PipelineOrchestrator()
+    project_id = uuid4()
+    idea_document = {
+        "raw_idea": "A courier outruns a collapsing city.",
+        "clarifications": [],
+        "creative_summary": "A neon chase through a collapsing skyline.",
+        "dimension_scores": {"plot": 0.8, "characters": 0.9},
+        "total_confidence": 0.85,
+    }
+    creative_brief = {
+        "title": "Character Flow",
+        "logline": "A courier outruns a collapsing city.",
+        "main_characters": [
+            {
+                "character_id": "maya",
+                "name": "Maya",
+                "role": "protagonist",
+                "description": "A determined bike courier with impossible timing.",
+            }
+        ],
+        "setting": "A vertical megacity at dusk",
+        "three_act_structure": "Act 1 setup, Act 2 chase, Act 3 escape",
+        "visual_tone": "Neon kinetic thriller",
+        "target_duration": 60,
+        "technical_specs": {"aspect_ratio": "16:9"},
+    }
+
+    _run(
+        orchestrator._persist_phase_outputs(
+            project_id,
+            Phase.IDEATION,
+            {"idea_document": idea_document, "creative_brief": creative_brief},
+        )
+    )
+
+    assert repo.idea_documents == [(project_id, idea_document)]
+    assert repo.creative_briefs == [(project_id, creative_brief)]
 
 
 def test_video_provider_fallback_order(monkeypatch) -> None:

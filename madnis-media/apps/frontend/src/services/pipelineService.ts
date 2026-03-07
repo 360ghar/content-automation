@@ -1,5 +1,6 @@
 import { api, unwrapResponseData } from './api'
 import { PipelineStatus, PipelinePhase } from '@madnis-media/shared'
+import type { CheckpointData } from '../types'
 
 function unwrapPipelinePayload<T extends Record<string, unknown>>(payload: unknown): T {
   return unwrapResponseData(payload as T | { data: T })
@@ -12,6 +13,7 @@ export interface PipelineResponse {
   progress: number
   phases: Record<string, { status: string; progress: number; error?: string | null }>
   checkpoint_required?: string | null
+  checkpoint_data?: CheckpointData | null
   error_message?: string | null
 }
 

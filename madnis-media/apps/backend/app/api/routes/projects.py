@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from app.api.deps import CurrentUserId, Pagination
+from app.agents import CreativeBrief, IdeaDocument
 from app.db import (
     AssetRepository,
     ProjectRepository,
@@ -45,6 +46,8 @@ class ProjectDetailResponse(BaseModel):
     name: str
     status: ProjectStatus
     owner_id: UUID
+    creative_brief: CreativeBrief | None = None
+    idea_document: IdeaDocument | None = None
     master_script: MasterScript | None
     collaboration_enabled: bool = False
     collaborators: list[UUID] = Field(default_factory=list)
@@ -93,11 +96,29 @@ def _to_project_detail_response(project: dict) -> ProjectDetailResponse:
         except Exception:
             master_script = None
 
+    creative_brief = None
+    creative_brief_data = project.get("creative_brief")
+    if isinstance(creative_brief_data, dict) and creative_brief_data:
+        try:
+            creative_brief = CreativeBrief(**creative_brief_data)
+        except Exception:
+            creative_brief = None
+
+    idea_document = None
+    idea_document_data = project.get("idea_document")
+    if isinstance(idea_document_data, dict) and idea_document_data:
+        try:
+            idea_document = IdeaDocument(**idea_document_data)
+        except Exception:
+            idea_document = None
+
     return ProjectDetailResponse(
         id=UUID(str(project["id"])),
         name=project["name"],
         status=ProjectStatus(project["status"]),
         owner_id=UUID(str(project["owner_id"])),
+        creative_brief=creative_brief,
+        idea_document=idea_document,
         master_script=master_script,
         created_at=project["created_at"],
         updated_at=project["updated_at"],

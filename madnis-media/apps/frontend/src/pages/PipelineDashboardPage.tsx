@@ -39,6 +39,8 @@ import {
   type Script,
 } from '../components/checkpoints'
 import type { Asset as CheckpointAsset } from '../components/assets/AssetCard'
+import { extractCreativeBriefSource, normalizeCreativeBrief } from '../lib/creativeBrief'
+import type { CheckpointData } from '../types'
 import { PipelinePhase } from '@madnis-media/shared'
 
 const EMPTY_STATE: PipelineState = {
@@ -143,6 +145,7 @@ const PipelineDashboardPage: React.FC = () => {
   const [state, setState] = useState<PipelineState>(EMPTY_STATE)
   const [selectedShot, setSelectedShot] = useState<Shot | null>(null)
   const [checkpointPhase, setCheckpointPhase] = useState<PipelinePhase | null>(null)
+  const [checkpointData, setCheckpointData] = useState<CheckpointData | null>(null)
   const [pipelineError, setPipelineError] = useState<string | null>(null)
   const [isExporting, setIsExporting] = useState(false)
   const latestHydrateIdRef = useRef(0)
@@ -170,20 +173,14 @@ const PipelineDashboardPage: React.FC = () => {
     }))
   }, [])
 
-  const briefData = useMemo<CreativeBrief>(() => ({
-    title: currentProject?.name || state.projectName,
-    logline: currentProject?.description || 'Generated brief ready for review',
-    mainCharacters: [],
-    setting: 'To be generated',
-    visualStyle: 'cinematic',
-    duration: '60s',
-    technicalSpecs: {
-      aspectRatio: '16:9',
-      frameRate: '24',
-      language: 'English',
-      resolution: '1080p',
+  const briefData = useMemo<CreativeBrief>(() => normalizeCreativeBrief(
+    extractCreativeBriefSource(checkpointData, currentProject),
+    {
+      title: currentProject?.name || state.projectName,
+      logline: currentProject?.description || 'Generated brief ready for review',
+      setting: 'To be generated',
     },
-  }), [currentProject?.name, currentProject?.description, state.projectName])
+  ), [checkpointData, currentProject, state.projectName])
 
   const scriptData = useMemo<Script>(() => ({
     title: currentProject?.name || state.projectName,
@@ -332,10 +329,13 @@ const PipelineDashboardPage: React.FC = () => {
       isPaused: dashboard.pipeline.status === 'paused',
     })
 
+    setCheckpointData(dashboard.pipeline.checkpoint_data ?? null)
+
     if (dashboard.pipeline.checkpoint_required) {
       setCheckpointPhase(dashboard.pipeline.checkpoint_required as PipelinePhase)
       return
     }
+    setCheckpointData(null)
     setCheckpointPhase(null)
   }, [id, fetchProject, currentProject?.name])
 

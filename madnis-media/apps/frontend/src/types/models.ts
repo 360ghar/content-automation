@@ -41,6 +41,9 @@ export interface Project {
   status: ProjectStatus
   created_at: string
   updated_at: string
+  creative_brief?: Record<string, unknown> | null
+  idea_document?: Record<string, unknown> | null
+  master_script?: Record<string, unknown> | null
   thumbnail_url?: string
   shots_count?: number
   assets_count?: number

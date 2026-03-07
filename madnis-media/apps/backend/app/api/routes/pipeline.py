@@ -54,6 +54,7 @@ class PipelineStatusResponse(BaseModel):
     phases: dict[str, dict[str, Any]]
     error_message: str | None = None
     checkpoint_required: str | None = None
+    checkpoint_data: dict[str, Any] | None = None
 
 
 class CheckpointApproveRequest(BaseModel):
@@ -209,6 +210,7 @@ def _status_payload(project_id: UUID, status_obj: PipelineStatus | None) -> dict
             "phases": phases,
             "error_message": None,
             "checkpoint_required": None,
+            "checkpoint_data": None,
         }
 
     current_phase = _phase_name(status_obj.current_phase)
@@ -222,6 +224,7 @@ def _status_payload(project_id: UUID, status_obj: PipelineStatus | None) -> dict
         "phases": _phase_map(status_obj),
         "error_message": status_obj.error,
         "checkpoint_required": checkpoint_required,
+        "checkpoint_data": status_obj.checkpoint_data if checkpoint_required else None,
     }
 
 

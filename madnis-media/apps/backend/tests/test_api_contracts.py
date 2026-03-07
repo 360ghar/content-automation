@@ -171,6 +171,15 @@ class FakeProjectRepository:
         row["updated_at"] = datetime.now(UTC)
         return row
 
+    async def save_idea_document(self, project_id: UUID, idea_doc: dict) -> dict:
+        return await self.update(project_id, {"idea_document": idea_doc})
+
+    async def save_creative_brief(self, project_id: UUID, brief: dict) -> dict:
+        return await self.update(project_id, {"creative_brief": brief})
+
+    async def save_master_script(self, project_id: UUID, script: dict) -> dict:
+        return await self.update(project_id, {"master_script": script})
+
     async def delete(self, project_id: UUID) -> bool:
         return self.rows.pop(str(project_id), None) is not None
 
@@ -452,6 +461,106 @@ def test_pipeline_endpoints_use_real_status_payload(client: TestClient) -> None:
     payload = status_response.json()
     assert payload["project_id"] == project_id
     assert "phases" in payload
+
+
+def test_project_detail_includes_saved_brief_and_idea_document(client: TestClient) -> None:
+    token = _signup_and_token(client, "brief-detail@example.com")
+    project_id = _create_project(client, token, "Character Review")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    repo = app.dependency_overrides[get_project_repository]()
+    repo.rows[project_id]["creative_brief"] = {
+        "title": "Character Review",
+        "logline": "A courier outruns a collapsing city.",
+        "main_characters": [
+            {
+                "character_id": "maya",
+                "name": "Maya",
+                "role": "protagonist",
+                "description": "A determined bike courier with impossible timing.",
+            }
+        ],
+        "setting": "A vertical megacity at dusk",
+        "three_act_structure": "Act 1 setup, Act 2 chase, Act 3 escape",
+        "visual_tone": "Neon kinetic thriller",
+        "target_duration": 60,
+        "technical_specs": {"aspect_ratio": "16:9", "resolution": "1080p"},
+    }
+    repo.rows[project_id]["idea_document"] = {
+        "raw_idea": "A courier outruns a collapsing city.",
+        "clarifications": [],
+        "creative_summary": "A neon chase through a collapsing skyline.",
+        "dimension_scores": {
+            "plot": 0.8,
+            "characters": 0.9,
+            "world": 0.7,
+            "tone": 0.8,
+            "audience": 0.7,
+            "duration": 0.8,
+            "technical": 0.7,
+        },
+        "total_confidence": 0.8,
+    }
+
+    response = client.get(f"/projects/{project_id}", headers=headers)
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["creative_brief"]["main_characters"][0]["name"] == "Maya"
+    assert payload["idea_document"]["raw_idea"] == "A courier outruns a collapsing city."
+
+
+def test_pipeline_status_includes_checkpoint_context_payload(client: TestClient) -> None:
+    token = _signup_and_token(client, "checkpoint-payload@example.com")
+    project_id = _create_project(client, token, "Checkpoint Payload")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    repo = app.dependency_overrides[get_project_repository]()
+    repo.rows[project_id]["pipeline_status"] = {
+        "current_phase": "ideation",
+        "phase_progress": 1.0,
+        "overall_progress": 0.25,
+        "status": "checkpoint",
+        "error": None,
+        "checkpoint_data": {
+            "phase": "ideation",
+            "context": {
+                "creative_brief": {
+                    "title": "Checkpoint Payload",
+                    "logline": "A rookie pilot navigates a storm front.",
+                    "main_characters": [
+                        {
+                            "character_id": "nova",
+                            "name": "Nova",
+                            "role": "protagonist",
+                            "description": "A fearless rookie pilot.",
+                        }
+                    ],
+                    "setting": "Storm belt above the ocean",
+                    "three_act_structure": "Launch, crisis, recovery",
+                    "visual_tone": "Aerial spectacle",
+                    "target_duration": 45,
+                    "technical_specs": {"aspect_ratio": "16:9"},
+                }
+            },
+            "result_data": {},
+            "error": None,
+        },
+        "retry_count": 0,
+        "retry_history": [],
+        "phase_timestamps": {},
+        "last_cost_estimate": 0.0,
+        "last_time_estimate_seconds": 0,
+        "started_at": datetime.now(UTC).isoformat(),
+        "completed_at": None,
+    }
+
+    response = client.get(f"/projects/{project_id}/pipeline/status", headers=headers)
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["checkpoint_required"] == "ideation"
+    assert payload["checkpoint_data"]["context"]["creative_brief"]["main_characters"][0]["name"] == "Nova"
 
 
 def test_websocket_requires_auth_and_project_ownership(client: TestClient) -> None:

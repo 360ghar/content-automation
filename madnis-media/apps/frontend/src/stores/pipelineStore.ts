@@ -76,6 +76,59 @@ function normalizePhase(value: unknown): PipelinePhase | null {
   return (PHASE_ORDER as string[]).includes(phase) ? (phase as PipelinePhase) : null
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function resolveCheckpointPhase(pipeline: {
+  status?: unknown
+  checkpoint_required?: unknown
+  current_phase?: unknown
+}): PipelinePhase | null {
+  if (pipeline.status !== PipelineStatus.CHECKPOINT) {
+    return null
+  }
+
+  return normalizePhase(pipeline.checkpoint_required ?? pipeline.current_phase)
+}
+
+function buildCheckpointData(
+  checkpointPhase: PipelinePhase | null,
+  progress: number,
+  state: Pick<PipelineState, 'checkpointData' | 'shots' | 'assets'>,
+  rawCheckpointData?: unknown,
+): CheckpointData | null {
+  if (!checkpointPhase) {
+    return null
+  }
+
+  const existing = state.checkpointData
+  const decisions = isRecord(rawCheckpointData)
+    ? rawCheckpointData
+    : existing?.phase === checkpointPhase
+      ? existing.decisions
+      : {}
+
+  if (existing?.phase === checkpointPhase) {
+    return {
+      ...existing,
+      progress,
+      shots: state.shots.length > 0 ? state.shots : existing.shots,
+      assets: state.assets.length > 0 ? state.assets : existing.assets,
+      decisions,
+    }
+  }
+
+  return {
+    phase: checkpointPhase,
+    progress,
+    shots: state.shots,
+    assets: state.assets,
+    decisions,
+    timestamp: new Date().toISOString(),
+  }
+}
+
 const initialState = {
   projectId: null,
   status: null,
@@ -302,8 +355,11 @@ export const usePipelineStore = create<PipelineState>()(
           const pipeline = responsePayload?.data?.pipeline
           if (pipeline) {
             const rawProgress = pipeline.progress || 0
+            const progress = rawProgress <= 1 ? rawProgress * 100 : rawProgress
             const nextPhase = normalizePhase(pipeline.current_phase)
+            const checkpointPhase = resolveCheckpointPhase(pipeline)
             const mutationData = (data as Record<string, unknown> | undefined) || {}
+            const rawCheckpointData = pipeline.checkpoint_data
             const rawAssetIds = Array.isArray(mutationData.asset_ids)
               ? mutationData.asset_ids.map(String)
               : []
@@ -311,10 +367,10 @@ export const usePipelineStore = create<PipelineState>()(
             set((state) => ({
               status: pipeline.status as PipelineStatusType,
               currentPhase: nextPhase,
-              progress: rawProgress <= 1 ? rawProgress * 100 : rawProgress,
+              progress,
               isRunning: pipeline.status === PipelineStatus.RUNNING,
               isPaused: pipeline.status === PipelineStatus.PAUSED,
-              checkpointData: null,
+              checkpointData: buildCheckpointData(checkpointPhase, progress, state, rawCheckpointData),
               assets:
                 currentPhase === PP.ASSET_GENERATION
                   ? state.assets.map((asset) => {
@@ -366,6 +422,8 @@ export const usePipelineStore = create<PipelineState>()(
           const rawProgress = pipeline.progress || 0
           const progress = rawProgress <= 1 ? rawProgress * 100 : rawProgress
           const nextPhase = normalizePhase(pipeline.current_phase)
+          const checkpointPhase = resolveCheckpointPhase(pipeline)
+          const rawCheckpointData = pipeline.checkpoint_data
           
           set((state) => ({
             ...state,
@@ -373,7 +431,7 @@ export const usePipelineStore = create<PipelineState>()(
             status: pipeline.status as PipelineStatusType,
             currentPhase: nextPhase,
             progress,
-            checkpointData: pipeline.status === 'checkpoint' ? state.checkpointData : null,
+            checkpointData: buildCheckpointData(checkpointPhase, progress, state, rawCheckpointData),
             isRunning: pipeline.status === PipelineStatus.RUNNING,
             isPaused: pipeline.status === PipelineStatus.PAUSED,
           }))

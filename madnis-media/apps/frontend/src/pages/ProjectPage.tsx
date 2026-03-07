@@ -14,6 +14,7 @@ import {
   type Script,
 } from '../components/checkpoints'
 import type { Asset as CheckpointAsset } from '../components/assets/AssetCard'
+import { extractCreativeBriefSource, normalizeCreativeBrief } from '../lib/creativeBrief'
 import { Button } from '../components/ui/Button'
 import { Badge } from '../components/ui/Badge'
 import { Spinner } from '../components/ui/Spinner'
@@ -38,7 +39,7 @@ const ProjectPage: React.FC = () => {
   const isNewProjectRoute = !id
 
   const {
-    currentProject,
+    currentProject: storeCurrentProject,
     isLoading: projectLoading,
     fetchProject,
     createProject,
@@ -75,11 +76,29 @@ const ProjectPage: React.FC = () => {
   const [contextPanelCollapsed, setContextPanelCollapsed] = useState(false)
   const [pipelineError, setPipelineError] = useState<string | null>(null)
   const [isCreatingProject, setIsCreatingProject] = useState(false)
+  const [hasResolvedProjectLookup, setHasResolvedProjectLookup] = useState(() => !id)
+
+  const currentProject = isNewProjectRoute || storeCurrentProject?.id === id ? storeCurrentProject : null
 
   useEffect(() => {
-    if (id) {
-      fetchProject(id)
-      fetchStatus(id)
+    if (!id) {
+      setHasResolvedProjectLookup(true)
+      return
+    }
+
+    let isActive = true
+    const hasCurrentProject = useProjectStore.getState().currentProject?.id === id
+
+    setHasResolvedProjectLookup(hasCurrentProject)
+    void fetchStatus(id)
+    void fetchProject(id).finally(() => {
+      if (isActive) {
+        setHasResolvedProjectLookup(true)
+      }
+    })
+
+    return () => {
+      isActive = false
     }
   }, [id, fetchProject, fetchStatus])
 
@@ -329,20 +348,15 @@ const ProjectPage: React.FC = () => {
     await navigator.clipboard.writeText(shareUrl)
   }, [currentProject?.name])
 
-  const briefData = useMemo<CreativeBrief>(() => ({
-    title: ideaDocument?.title || currentProject?.name || 'Untitled project',
-    logline: ideaDocument?.logline || currentProject?.description || 'A new AI generated video concept',
-    mainCharacters: [],
-    setting: 'To be refined',
-    visualStyle: ideaDocument?.tone || 'cinematic',
-    duration: ideaDocument?.duration || '60s',
-    technicalSpecs: {
-      aspectRatio: '16:9',
-      frameRate: '24',
-      language: 'English',
-      resolution: '1080p',
+  const briefData = useMemo<CreativeBrief>(() => normalizeCreativeBrief(
+    extractCreativeBriefSource(checkpointData, currentProject),
+    {
+      title: currentProject?.name || 'Untitled project',
+      logline: currentProject?.description || 'A new AI generated video concept',
+      visualStyle: ideaDocument?.tone || 'cinematic',
+      duration: ideaDocument?.duration || '60s',
     },
-  }), [ideaDocument, currentProject?.name, currentProject?.description])
+  ), [checkpointData, currentProject, ideaDocument?.tone, ideaDocument?.duration])
 
   const scriptData = useMemo<Script>(() => ({
     title: ideaDocument?.title || currentProject?.name || 'Untitled project',
@@ -408,7 +422,7 @@ const ProjectPage: React.FC = () => {
     await fetchStatus(id)
   }
 
-  if (projectLoading && !currentProject && !isNewProjectRoute) {
+  if (!currentProject && !isNewProjectRoute && (!hasResolvedProjectLookup || projectLoading)) {
     return (
       <Layout>
         <div className="flex items-center justify-center h-[calc(100vh-4rem)]">

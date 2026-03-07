@@ -18,7 +18,7 @@ interface ProjectState {
   updateProject: (id: string, data: Partial<Project>) => Promise<void>
   deleteProject: (id: string) => Promise<void>
   fetchProjects: (options?: { silent?: boolean }) => Promise<void>
-  fetchProject: (id: string) => Promise<void>
+  fetchProject: (id: string) => Promise<Project | null>
   setStatusFilter: (status: ProjectStatus | null) => void
   setSearchQuery: (query: string) => void
   getFilteredProjects: () => Project[]
@@ -34,6 +34,9 @@ function normalizeProject(raw: Record<string, unknown>): Project {
     status: String(raw.status || 'draft') as Project['status'],
     created_at: String(raw.created_at || new Date().toISOString()),
     updated_at: String(raw.updated_at || new Date().toISOString()),
+    creative_brief: (raw.creative_brief as Record<string, unknown> | null) ?? null,
+    idea_document: (raw.idea_document as Record<string, unknown> | null) ?? null,
+    master_script: (raw.master_script as Record<string, unknown> | null) ?? null,
   }
 }
 
@@ -98,6 +101,7 @@ export const useProjectStore = create<ProjectState>()(
           const project = normalizeProject(rawProject)
           set((state) => ({
             projects: upsertById(state.projects, project),
+            currentProject: project,
             isLoading: false,
           }))
 
@@ -186,7 +190,8 @@ export const useProjectStore = create<ProjectState>()(
       },
 
       fetchProject: async (id) => {
-        set({ isLoading: true, error: null })
+        const existingProject = get().projects.find((project) => project.id === id) ?? null
+        set({ currentProject: existingProject, isLoading: true, error: null })
         try {
           const rawProject = await apiRequest<Record<string, unknown>>(`/projects/${id}`, {
             headers: {
@@ -199,11 +204,14 @@ export const useProjectStore = create<ProjectState>()(
             projects: upsertById(state.projects, project),
             isLoading: false,
           }))
+          return project
         } catch (error) {
           set({
+            currentProject: null,
             error: error instanceof Error ? error.message : 'Failed to fetch project',
             isLoading: false,
           })
+          return null
         }
       },
 

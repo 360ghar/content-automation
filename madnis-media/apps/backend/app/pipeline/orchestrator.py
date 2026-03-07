@@ -1245,6 +1245,17 @@ class PipelineOrchestrator:
         data: dict[str, Any],
     ) -> None:
         try:
+            if any(data.get(key) for key in ("idea_document", "creative_brief", "master_script")):
+                from app.db import get_project_repository
+
+                project_repo = get_project_repository()
+                if data.get("idea_document"):
+                    await project_repo.save_idea_document(project_id, data["idea_document"])
+                if data.get("creative_brief"):
+                    await project_repo.save_creative_brief(project_id, data["creative_brief"])
+                if data.get("master_script"):
+                    await project_repo.save_master_script(project_id, data["master_script"])
+
             if data.get("assets"):
                 await self._persist_assets(
                     project_id,
@@ -1629,13 +1640,11 @@ class PipelineOrchestrator:
             from app.db import get_project_repository
 
             repo = get_project_repository()
-            project = await repo.get(project_id)
-            if project:
-                update_data = {
-                    "pipeline_status": status.model_dump(mode="json"),
-                    "status": self._map_phase_to_status(status.current_phase, status.status),
-                }
-                await repo.update(project_id, update_data)
+            update_data = {
+                "pipeline_status": status.model_dump(mode="json"),
+                "status": self._map_phase_to_status(status.current_phase, status.status),
+            }
+            await repo.update(project_id, update_data)
         except Exception:
             logger.exception(
                 "Failed to save pipeline status",
