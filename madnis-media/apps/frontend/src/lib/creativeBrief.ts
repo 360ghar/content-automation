@@ -59,10 +59,15 @@ function normalizeTechnicalSpecs(value: unknown): CreativeBrief['technicalSpecs'
 }
 
 export function extractCreativeBriefSource(
-  checkpointData: CheckpointData | null,
+  checkpointData: CheckpointData | Record<string, unknown> | null,
   project: Project | null,
 ): unknown {
-  return extractCreativeBriefDecisionData(checkpointData?.decisions, project)
+  const rawCheckpointData = isRecord(checkpointData) ? checkpointData : null
+  const decisions = isRecord(rawCheckpointData?.decisions)
+    ? rawCheckpointData.decisions
+    : rawCheckpointData
+
+  return extractCreativeBriefDecisionData(decisions, project)
 }
 
 export function extractCreativeBriefDecisionData(
