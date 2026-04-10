@@ -418,7 +418,7 @@ async def upload_asset(
             asset_id,
             {
                 "file_url": str(target_file),
-                "status": GenerationStatus.complete.value,
+                "status": GenerationStatus.completed.value,
                 "metadata": {
                     "bytes": bytes_written,
                     "content_type": content_type,
@@ -558,7 +558,7 @@ async def upload_asset_for_project(
         asset_id,
         {
             "file_url": str(target_file),
-            "status": GenerationStatus.complete.value,
+            "status": GenerationStatus.completed.value,
             "metadata": {
                 "bytes": bytes_written,
                 "content_type": content_type,
