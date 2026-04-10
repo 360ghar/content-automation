@@ -202,7 +202,7 @@ async def start_export(
             export_data = await export_repo.update(
                 export_id,
                 {
-                    "status": GenerationStatus.complete.value,
+                    "status": GenerationStatus.completed.value,
                     "progress": 1.0,
                     "output_url": output_url,
                     "error_message": None,

@@ -45,7 +45,8 @@ CREATE TYPE project_status AS ENUM (
 CREATE TYPE message_role AS ENUM (
     'user',
     'assistant',
-    'system'
+    'system',
+    'ai'
 );
 
 CREATE TYPE location_category AS ENUM (
@@ -74,7 +75,6 @@ CREATE TYPE generation_status AS ENUM (
     'paused',
     'generating',
     'processing',
-    'complete',
     'completed',
     'approved',
     'rejected',
@@ -298,6 +298,7 @@ CREATE INDEX idx_assets_asset_type ON assets(asset_type);
 CREATE INDEX idx_assets_approved ON assets(approved);
 CREATE INDEX idx_assets_quality_score ON assets(quality_score);
 CREATE INDEX idx_assets_project_file_size ON assets(project_id, ((metadata->>'file_size')));
+CREATE INDEX idx_assets_project_status_updated ON assets(project_id, ((metadata->>'status')), updated_at DESC);
 
 -- ============================================================================
 -- SHOTS TABLE
