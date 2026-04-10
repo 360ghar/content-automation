@@ -106,7 +106,7 @@ class ImageGenerationService:
             # Format: data:image/png;base64,<data>
             if ";base64," in url:
                 return url.split(";base64,", 1)[1]
-            raise AIServiceError(f"Invalid data URL format")
+            raise AIServiceError("Invalid data URL format")
 
         # Fetch from HTTP URL
         logger.info("Fetching reference image from URL: %s...", url[:50])
@@ -296,7 +296,11 @@ TECHNICAL:
                 reference_base64 = await self._fetch_image_as_base64(style_reference_url)
                 logger.info("Using style frame as reference for character generation: %s", name)
             except Exception as e:
-                logger.warning("Failed to fetch style reference for character %s: %s. Proceeding without.", name, e)
+                logger.warning(
+                    "Failed to fetch style reference for character %s: %s. Proceeding without.",
+                    name,
+                    e,
+                )
 
         return await self.generate_image(
             prompt=prompt,
@@ -345,12 +349,14 @@ TECHNICAL:
             environment_context.append(time_of_day.replace("_", " "))
         if weather:
             environment_context.append(weather)
-        environment_str = ", ".join(environment_context) if environment_context else "neutral conditions"
+        environment_str = (
+            ", ".join(environment_context) if environment_context else "neutral conditions"
+        )
 
         prompt = f"""Location establishing shot for video production.
 
 CONTEXT/SCENE: {name}
-CATEGORY: {category} ({'indoor' if category == 'interior' else 'outdoor' if category == 'exterior' else 'mixed indoor/outdoor'})
+CATEGORY: {category} ({"indoor" if category == "interior" else "outdoor" if category == "exterior" else "mixed indoor/outdoor"})
 DESCRIPTION: {description}
 ENVIRONMENT: {environment_str}
 ATMOSPHERE: {ambient_mood}
@@ -377,7 +383,11 @@ The image should be a professional-quality background plate ready for video prod
                 reference_base64 = await self._fetch_image_as_base64(style_reference_url)
                 logger.info("Using style frame as reference for location generation: %s", name)
             except Exception as e:
-                logger.warning("Failed to fetch style reference for location %s: %s. Proceeding without.", name, e)
+                logger.warning(
+                    "Failed to fetch style reference for location %s: %s. Proceeding without.",
+                    name,
+                    e,
+                )
 
         return await self.generate_image(
             prompt=prompt,
@@ -443,7 +453,9 @@ in video production. The prop should be the clear focus with no distracting elem
                 reference_base64 = await self._fetch_image_as_base64(style_reference_url)
                 logger.info("Using style frame as reference for prop generation: %s", name)
             except Exception as e:
-                logger.warning("Failed to fetch style reference for prop %s: %s. Proceeding without.", name, e)
+                logger.warning(
+                    "Failed to fetch style reference for prop %s: %s. Proceeding without.", name, e
+                )
 
         return await self.generate_image(
             prompt=prompt,
@@ -485,7 +497,10 @@ in video production. The prop should be the clear focus with no distracting elem
                 if first_char_url:
                     reference_base64 = await self._fetch_image_as_base64(first_char_url)
                     reference_source = f"character '{character_refs[0].get('name', 'unknown')}'"
-                    logger.info("Using character reference for shot generation (character consistency priority): %s", reference_source)
+                    logger.info(
+                        "Using character reference for shot generation (character consistency priority): %s",
+                        reference_source,
+                    )
             elif style_frame_url:
                 # Use style frame for shots without characters (style consistency)
                 reference_base64 = await self._fetch_image_as_base64(style_frame_url)
@@ -493,13 +508,17 @@ in video production. The prop should be the clear focus with no distracting elem
                 logger.info("Using style frame as reference for shot generation")
             elif location_ref:
                 # location_ref might be a URL string or a dict with url key
-                loc_url = location_ref.get("url") if isinstance(location_ref, dict) else location_ref
+                loc_url = (
+                    location_ref.get("url") if isinstance(location_ref, dict) else location_ref
+                )
                 if loc_url and loc_url.startswith("http"):
                     reference_base64 = await self._fetch_image_as_base64(loc_url)
                     reference_source = "location"
                     logger.info("Using location reference for shot generation")
         except Exception as e:
-            logger.warning("Failed to fetch reference image: %s. Proceeding without visual reference.", e)
+            logger.warning(
+                "Failed to fetch reference image: %s. Proceeding without visual reference.", e
+            )
 
         # Build character reference context for prompt
         character_context = ""
@@ -514,20 +533,30 @@ in video production. The prop should be the clear focus with no distracting elem
             if loc_name:
                 location_context = f"\nLocation: {loc_name}"
 
-        # Include style guidance in prompt even when using character reference
-        # This ensures style consistency is maintained via text description
+        # When a character reference image is provided, reduce global style text
+        # to avoid confusing the model with conflicting instructions -- the
+        # character ref already encodes the visual style.
         style_context = ""
-        if style_frame_url and character_refs:
-            # When using character reference but style frame exists, add style guidance to prompt
+        if reference_base64 and reference_source and "character" in reference_source:
+            # Minimal style hint -- just lighting and color palette to keep
+            # the look consistent without overriding character appearance.
+            style_context = (
+                f"\nLighting Style: {style_guide.get('lighting_style', 'professional film lighting')}"
+            )
+        elif style_frame_url and character_refs:
             style_context = f"\nStyle Reference: {style_guide.get('visual_aesthetic', 'cinematic')}"
+
+        # Build the full visual style block only when NOT using a character ref
+        visual_style_block = ""
+        if not (reference_base64 and reference_source and "character" in reference_source):
+            visual_style_block = f"""
+Visual Style: {style_guide.get("visual_aesthetic", "cinematic")}
+Color Palette: {style_guide.get("color_palette", "natural")}
+Lighting Style: {style_guide.get("lighting_style", "professional film lighting")}"""
 
         prompt = f"""Cinematic shot frame for video production.
 
-Shot Description: {shot_description}{character_context}{location_context}{style_context}
-
-Visual Style: {style_guide.get("visual_aesthetic", "cinematic")}
-Color Palette: {style_guide.get("color_palette", "natural")}
-Lighting Style: {style_guide.get("lighting_style", "professional film lighting")}
+Shot Description: {shot_description}{character_context}{location_context}{style_context}{visual_style_block}
 
 Create a single cinematic frame matching this shot description.
 Professional film quality, appropriate depth of field.
@@ -575,13 +604,18 @@ Technical requirements:
         # Decode base64
         image_data = base64.b64decode(generated.image_base64)
 
-        # Generate storage path
-        filename = f"{project_id}/{asset_type}/{uuid.uuid4().hex}.png"
+        # Detect actual image format from the binary header (magic bytes)
+        detected_ext = self._detect_image_extension(image_data)
+        content_type = f"image/{detected_ext}" if detected_ext != "jpg" else "image/jpeg"
+
+        # Generate storage path with correct extension
+        filename = f"{project_id}/{asset_type}/{uuid.uuid4().hex}.{detected_ext}"
 
         logger.info(
-            "Uploading image to storage - path=%s, size=%d bytes",
+            "Uploading image to storage - path=%s, size=%d bytes, format=%s",
             filename,
             len(image_data),
+            detected_ext,
         )
 
         storage_bucket = supabase.admin_storage(settings.SUPABASE_STORAGE_BUCKET)
@@ -590,7 +624,7 @@ Technical requirements:
         storage_bucket.upload(
             path=filename,
             file=image_data,
-            file_options={"content-type": "image/png"},
+            file_options={"content-type": content_type},
         )
 
         signed_payload = storage_bucket.create_signed_url(
@@ -602,13 +636,29 @@ Technical requirements:
             signed_url = signed_payload.get("signedURL") or signed_payload.get("signed_url")
 
         generated.image_url = (
-            str(signed_url) if isinstance(signed_url, str) and signed_url else storage_bucket.get_public_url(filename)
+            str(signed_url)
+            if isinstance(signed_url, str) and signed_url
+            else storage_bucket.get_public_url(filename)
         )
         generated.storage_path = filename
 
         logger.info("Image uploaded successfully - url=%s", generated.image_url)
 
         return generated
+
+    @staticmethod
+    def _detect_image_extension(data: bytes) -> str:
+        """Detect image format from magic bytes at the start of binary data."""
+        if data[:8] == b"\x89PNG\r\n\x1a\n":
+            return "png"
+        if data[:2] == b"\xff\xd8":
+            return "jpg"
+        if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            return "webp"
+        if data[:6] in (b"GIF87a", b"GIF89a"):
+            return "gif"
+        # Default to png if detection fails
+        return "png"
 
     async def close(self):
         """Close the AI service connection."""

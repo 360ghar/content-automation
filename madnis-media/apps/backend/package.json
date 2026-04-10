@@ -3,10 +3,10 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "dev": "source venv/bin/activate && uvicorn app.main:app --reload --host 0.0.0.0 --port 8000",
-    "dev:windows": "venv\\Scripts\\activate && uvicorn app.main:app --reload --host 0.0.0.0 --port 8000",
-    "start": "source venv/bin/activate && uvicorn app.main:app --host 0.0.0.0 --port 8000",
-    "test": "source venv/bin/activate && pytest",
-    "lint": "source venv/bin/activate && ruff check ."
+    "dev": "uv run --locked --extra dev uvicorn app.main:app --reload --host 0.0.0.0 --port 8000",
+    "start": "uv run --locked --extra dev uvicorn app.main:app --host 0.0.0.0 --port 8000",
+    "test": "uv run --locked --extra dev pytest",
+    "lint": "uv run --locked --extra dev ruff check app tests",
+    "sync": "uv sync --locked --extra dev"
   }
 }

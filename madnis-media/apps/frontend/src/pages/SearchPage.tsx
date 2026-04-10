@@ -5,6 +5,38 @@ import { Button } from '../components/ui/Button'
 import { Spinner } from '../components/ui/Spinner'
 import { useProjectStore } from '../stores/projectStore'
 
+function HighlightText({ text, highlight }: { text: string; highlight: string }) {
+  if (!highlight) return <>{text}</>
+
+  const lowerText = text.toLowerCase()
+  const lowerHighlight = highlight.toLowerCase()
+  const parts: React.ReactNode[] = []
+  let lastIndex = 0
+  let searchFrom = 0
+
+  while (searchFrom < lowerText.length) {
+    const index = lowerText.indexOf(lowerHighlight, searchFrom)
+    if (index === -1) break
+
+    if (index > lastIndex) {
+      parts.push(text.slice(lastIndex, index))
+    }
+    parts.push(
+      <mark key={index} className="bg-warning-200/60 dark:bg-warning-700/40 text-inherit rounded-sm px-0.5">
+        {text.slice(index, index + highlight.length)}
+      </mark>
+    )
+    lastIndex = index + highlight.length
+    searchFrom = lastIndex
+  }
+
+  if (lastIndex < text.length) {
+    parts.push(text.slice(lastIndex))
+  }
+
+  return <>{parts}</>
+}
+
 export function SearchPage() {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
@@ -56,8 +88,12 @@ export function SearchPage() {
             <Card key={project.id} hover clickable onClick={() => navigate(`/project/${project.id}`)}>
               <CardBody className="flex items-center justify-between gap-3">
                 <div>
-                  <p className="font-medium text-surface-900 dark:text-surface-100">{project.name}</p>
-                  <p className="text-sm text-surface-500 dark:text-surface-400">{project.description || 'No description provided'}</p>
+                  <p className="font-medium text-surface-900 dark:text-surface-100">
+                    <HighlightText text={project.name} highlight={query} />
+                  </p>
+                  <p className="text-sm text-surface-500 dark:text-surface-400">
+                    <HighlightText text={project.description || 'No description provided'} highlight={query} />
+                  </p>
                 </div>
                 <Button size="sm" variant="outline" onClick={() => navigate(`/project/${project.id}`)}>
                   Open

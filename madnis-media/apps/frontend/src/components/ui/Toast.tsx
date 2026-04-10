@@ -11,7 +11,9 @@ const ToastContent: React.FC<{
   variant: 'success' | 'error' | 'warning' | 'info'
   title: string
   message?: string
-}> = ({ variant, title, message }) => {
+  action?: { label: string; onClick: () => void }
+  toastId?: string
+}> = ({ variant, title, message, action, toastId }) => {
   const icons = {
     success: (
       <svg className="h-5 w-5 text-success-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -53,9 +55,17 @@ const ToastContent: React.FC<{
       <div className="flex-1">
         <p className="font-medium text-surface-900 dark:text-surface-100">{title}</p>
         {message && <p className="text-sm text-surface-500 dark:text-surface-400 mt-0.5">{message}</p>}
+        {action && (
+          <button
+            onClick={action.onClick}
+            className="mt-1 text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 transition-colors"
+          >
+            {action.label}
+          </button>
+        )}
       </div>
       <button
-        onClick={() => toast.dismiss()}
+        onClick={() => toast.dismiss(toastId)}
         className="shrink-0 text-surface-400 hover:text-surface-600 dark:hover:text-surface-300 transition-colors"
       >
         <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -64,6 +74,60 @@ const ToastContent: React.FC<{
       </button>
     </div>
   )
+}
+
+/**
+ * Shows a toast with an "Undo" button. Calls `onConfirm` after `delay` ms
+ * unless the user clicks Undo. Returns the toast ID.
+ */
+export function showUndoableToast(
+  title: string,
+  message: string,
+  onConfirm: () => void,
+  delay = 5000,
+): string {
+  let cancelled = false
+  const timer = setTimeout(() => {
+    if (!cancelled) onConfirm()
+  }, delay)
+
+  const toastId = toast.custom(
+    (t) => {
+      // When the toast becomes invisible (auto-closed by the library), cancel
+      // the pending onConfirm callback so it doesn't fire after unmount.
+      if (!t.visible && !cancelled) {
+        cancelled = true
+        clearTimeout(timer)
+      }
+
+      return (
+        <div
+          className={cn(
+            'transform transition-all duration-300 ease-out',
+            t.visible ? 'translate-y-0 opacity-100' : 'translate-y-2 opacity-0'
+          )}
+        >
+          <ToastContent
+            variant="warning"
+            title={title}
+            message={message}
+            toastId={t.id}
+            action={{
+              label: 'Undo',
+              onClick: () => {
+                cancelled = true
+                clearTimeout(timer)
+                toast.dismiss(t.id)
+              },
+            }}
+          />
+        </div>
+      )
+    },
+    { duration: delay + 500, position: 'top-right' }
+  )
+
+  return toastId
 }
 
 export const showToast = {
@@ -76,7 +140,7 @@ export const showToast = {
             t.visible ? 'translate-y-0 opacity-100' : 'translate-y-2 opacity-0'
           )}
         >
-          <ToastContent variant="success" title={title} message={message} />
+          <ToastContent variant="success" title={title} message={message} toastId={t.id} />
         </div>
       ),
       { duration: options?.duration || 4000, position: options?.position || 'top-right' }
@@ -90,7 +154,7 @@ export const showToast = {
             t.visible ? 'translate-y-0 opacity-100' : 'translate-y-2 opacity-0'
           )}
         >
-          <ToastContent variant="error" title={title} message={message} />
+          <ToastContent variant="error" title={title} message={message} toastId={t.id} />
         </div>
       ),
       { duration: options?.duration || 5000, position: options?.position || 'top-right' }
@@ -104,7 +168,7 @@ export const showToast = {
             t.visible ? 'translate-y-0 opacity-100' : 'translate-y-2 opacity-0'
           )}
         >
-          <ToastContent variant="warning" title={title} message={message} />
+          <ToastContent variant="warning" title={title} message={message} toastId={t.id} />
         </div>
       ),
       { duration: options?.duration || 4000, position: options?.position || 'top-right' }
@@ -118,7 +182,7 @@ export const showToast = {
             t.visible ? 'translate-y-0 opacity-100' : 'translate-y-2 opacity-0'
           )}
         >
-          <ToastContent variant="info" title={title} message={message} />
+          <ToastContent variant="info" title={title} message={message} toastId={t.id} />
         </div>
       ),
       { duration: options?.duration || 4000, position: options?.position || 'top-right' }

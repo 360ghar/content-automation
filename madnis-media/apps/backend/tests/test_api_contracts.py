@@ -1,429 +1,20 @@
 from __future__ import annotations
 
-from collections.abc import Generator
+import json
 from datetime import UTC, datetime
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 from fastapi import HTTPException, status
 from fastapi.testclient import TestClient
 
-from app.api.routes import access, ws
 from app.api.routes import assets as asset_routes
-from app.db import (
-    get_activity_log_repository,
-    get_asset_repository,
-    get_chat_repository,
-    get_export_repository,
-    get_project_repository,
-    get_shot_repository,
-    get_supabase,
-    get_user_repository,
-)
-from app.main import app
+from app.api.routes import pipeline as pipeline_routes
+from app.core.rate_limit import rate_limiter
+from app.pipeline.phases import Phase, PipelineStatus
+from app.services.ideation_chat_service import IdeationChatResult
 
-
-class FakeSupabase:
-    def __init__(self) -> None:
-        self.users: dict[str, dict] = {}
-        self.tokens: dict[str, dict] = {}
-        self.password_reset_requests: list[dict[str, str | None]] = []
-        self.password_reset_tokens: dict[str, str] = {}
-        self.signed_out_tokens: list[str] = []
-
-    async def sign_up(self, email: str, password: str) -> dict:
-        if email in self.users:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="User already exists",
-            )
-        user = {"id": str(uuid4()), "email": email, "password": password, "user_metadata": {}}
-        self.users[email] = user
-        return {"user": user, "session_created": True}
-
-    async def sign_in(self, email: str, password: str) -> dict:
-        user = self.users.get(email)
-        if user is None or user["password"] != password:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid credentials",
-            )
-        access = f"access-{uuid4()}"
-        refresh = f"refresh-{uuid4()}"
-        self.tokens[access] = {"id": user["id"], "email": user["email"]}
-        return {
-            "access_token": access,
-            "refresh_token": refresh,
-            "user": {"id": user["id"], "email": user["email"], "user_metadata": {}},
-        }
-
-    async def refresh_token(self, refresh_token: str) -> dict:
-        _ = refresh_token
-        access = f"access-{uuid4()}"
-        self.tokens[access] = {"id": str(uuid4()), "email": "refreshed@example.com"}
-        return {"access_token": access, "refresh_token": f"refresh-{uuid4()}"}
-
-    async def get_user(self, token: str) -> dict:
-        user = self.tokens.get(token)
-        if user is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid token",
-            )
-        return user
-
-    async def sign_out(self, token: str) -> None:
-        self.signed_out_tokens.append(token)
-        self.tokens.pop(token, None)
-
-    async def send_password_reset_email(
-        self,
-        email: str,
-        redirect_to: str | None = None,
-    ) -> dict[str, str]:
-        self.password_reset_requests.append(
-            {
-                "email": email,
-                "redirect_to": redirect_to,
-            }
-        )
-        if email in self.users:
-            token = f"reset-{uuid4()}"
-            self.password_reset_tokens[token] = email
-        return {"message": "Password reset email sent if account exists"}
-
-    async def reset_password(self, token: str, new_password: str) -> None:
-        email = self.password_reset_tokens.pop(token, None)
-        if email is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid or expired reset token",
-            )
-        self.users[email]["password"] = new_password
-
-
-class FakeUserRepository:
-    def __init__(self) -> None:
-        self.rows: dict[str, dict] = {}
-
-    async def get_profile(
-        self,
-        user_id: UUID,
-        use_admin: bool = False,
-        user_token: str | None = None,
-    ) -> dict | None:
-        _ = use_admin
-        _ = user_token
-        return self.rows.get(str(user_id))
-
-    async def upsert_profile(
-        self,
-        user_id: UUID,
-        data: dict,
-        use_admin: bool = False,
-        user_token: str | None = None,
-    ) -> dict:
-        _ = use_admin
-        _ = user_token
-        now = datetime.now(UTC)
-        existing = self.rows.get(str(user_id), {})
-        row = {
-            "id": str(user_id),
-            "email": data.get("email", existing.get("email", "")),
-            "full_name": data.get("full_name", existing.get("full_name")),
-            "avatar_url": data.get("avatar_url", existing.get("avatar_url")),
-            "preferences": data.get("preferences", existing.get("preferences", {})),
-            "created_at": existing.get("created_at", now),
-            "updated_at": now,
-        }
-        self.rows[str(user_id)] = row
-        return row
-
-    async def update_profile(self, user_id: UUID, data: dict) -> dict:
-        current = self.rows[str(user_id)]
-        current.update(data)
-        current["updated_at"] = datetime.now(UTC)
-        return current
-
-
-class FakeProjectRepository:
-    def __init__(self) -> None:
-        self.rows: dict[str, dict] = {}
-        self.get_by_user_calls: list[dict[str, str | int | None]] = []
-        self.count_by_user_calls: list[dict[str, str | None]] = []
-
-    async def create_project(
-        self,
-        user_id: UUID,
-        name: str,
-        description: str | None = None,
-        metadata: dict | None = None,
-        user_preferences: dict | None = None,
-    ) -> dict:
-        now = datetime.now(UTC)
-        project_id = str(uuid4())
-        row = {
-            "id": project_id,
-            "owner_id": str(user_id),
-            "user_id": str(user_id),
-            "name": name,
-            "description": description,
-            "title": name,
-            "status": "draft",
-            "master_script": metadata or {},
-            "pipeline_status": {},
-            "user_preferences": user_preferences or {},
-            "created_at": now,
-            "updated_at": now,
-        }
-        self.rows[project_id] = row
-        return row
-
-    async def get_by_user(
-        self,
-        user_id: UUID,
-        status_filter: str | None = None,
-        search: str | None = None,
-        limit: int = 50,
-        offset: int = 0,
-    ) -> list[dict]:
-        self.get_by_user_calls.append(
-            {
-                "user_id": str(user_id),
-                "status_filter": status_filter,
-                "search": search,
-                "limit": limit,
-                "offset": offset,
-            }
-        )
-        rows = [r for r in self.rows.values() if r["owner_id"] == str(user_id)]
-        if status_filter:
-            rows = [r for r in rows if r["status"] == status_filter]
-        if search:
-            lowered = search.lower()
-            rows = [r for r in rows if lowered in r["name"].lower()]
-        return rows[offset : offset + limit]
-
-    async def count_by_user(
-        self,
-        user_id: UUID,
-        status_filter: str | None = None,
-        search: str | None = None,
-    ) -> int:
-        self.count_by_user_calls.append(
-            {
-                "user_id": str(user_id),
-                "status_filter": status_filter,
-                "search": search,
-            }
-        )
-        rows = [r for r in self.rows.values() if r["owner_id"] == str(user_id)]
-        if status_filter:
-            rows = [r for r in rows if r["status"] == status_filter]
-        if search:
-            lowered = search.lower()
-            rows = [r for r in rows if lowered in r["name"].lower()]
-        return len(rows)
-
-    async def get_by_id(self, project_id: UUID) -> dict | None:
-        return self.rows.get(str(project_id))
-
-    async def get(self, project_id: UUID) -> dict | None:
-        return await self.get_by_id(project_id)
-
-    async def update_project(
-        self,
-        project_id: UUID,
-        name: str | None = None,
-        description: str | None = None,
-        status_value: str | None = None,
-        metadata: dict | None = None,
-    ) -> dict:
-        row = self.rows[str(project_id)]
-        if name is not None:
-            row["name"] = name
-            row["title"] = name
-        if description is not None:
-            row["description"] = description
-        if status_value is not None:
-            row["status"] = status_value
-        if metadata is not None:
-            row["master_script"] = metadata
-        row["updated_at"] = datetime.now(UTC)
-        return row
-
-    async def update(self, project_id: UUID, data: dict) -> dict:
-        row = self.rows[str(project_id)]
-        row.update(data)
-        row["updated_at"] = datetime.now(UTC)
-        return row
-
-    async def delete(self, project_id: UUID) -> bool:
-        return self.rows.pop(str(project_id), None) is not None
-
-
-class FakeChatRepository:
-    def __init__(self) -> None:
-        self.rows: list[dict] = []
-
-    async def get_messages(self, project_id: UUID, limit: int = 50, offset: int = 0) -> list[dict]:
-        rows = [m for m in self.rows if m["project_id"] == str(project_id)]
-        return rows[offset : offset + limit]
-
-    async def count_by_project(self, project_id: UUID) -> int:
-        return len([m for m in self.rows if m["project_id"] == str(project_id)])
-
-    async def add_message(
-        self, project_id: UUID, role: str, content: str, metadata: dict | None = None
-    ) -> dict:
-        row = {
-            "id": str(uuid4()),
-            "project_id": str(project_id),
-            "role": role,
-            "content": content,
-            "metadata": metadata or {},
-            "created_at": datetime.now(UTC),
-        }
-        self.rows.append(row)
-        return row
-
-    async def clear_messages(self, project_id: UUID) -> None:
-        self.rows = [m for m in self.rows if m["project_id"] != str(project_id)]
-
-    async def get_conversation_context(self, project_id: UUID, limit: int = 10) -> list[dict]:
-        rows = [m for m in self.rows if m["project_id"] == str(project_id)]
-        return rows[-limit:]
-
-
-class FakeAssetRepository:
-    def __init__(self) -> None:
-        self.rows: dict[str, dict] = {}
-
-    async def get_by_project(self, project_id: UUID, asset_type: str | None = None) -> list[dict]:
-        rows = [a for a in self.rows.values() if a["project_id"] == str(project_id)]
-        if asset_type:
-            rows = [a for a in rows if a["asset_type"] == asset_type]
-        return rows
-
-    async def get_by_id(self, asset_id: UUID) -> dict | None:
-        return self.rows.get(str(asset_id))
-
-    async def create_asset(
-        self,
-        project_id: UUID,
-        asset_type: str,
-        file_url: str | None = None,
-        metadata: dict | None = None,
-        **kwargs: dict,
-    ) -> dict:
-        now = datetime.now(UTC)
-        asset_id = str(uuid4())
-        row = {
-            "id": asset_id,
-            "project_id": str(project_id),
-            "asset_type": asset_type,
-            "status": kwargs.get("status", "pending"),
-            "file_url": file_url,
-            "thumbnail_url": None,
-            "metadata": metadata or {},
-            "shot_id": None,
-            "character_id": None,
-            "location_id": None,
-            "created_at": now,
-            "updated_at": now,
-        }
-        self.rows[asset_id] = row
-        return row
-
-    async def update_asset(self, asset_id: UUID, data: dict) -> dict:
-        row = self.rows[str(asset_id)]
-        row.update(data)
-        row["updated_at"] = datetime.now(UTC)
-        return row
-
-    async def approve(self, asset_id: UUID) -> dict:
-        return await self.update_asset(asset_id, {"status": "approved"})
-
-
-class FakeShotRepository:
-    def __init__(self) -> None:
-        self.rows: dict[str, dict] = {}
-
-    async def get_by_project(self, project_id: UUID) -> list[dict]:
-        return [s for s in self.rows.values() if s["project_id"] == str(project_id)]
-
-    async def get_by_shot_ref(self, shot_ref: str) -> dict | None:
-        return self.rows.get(shot_ref)
-
-    async def update_shot(self, shot_ref: str, data: dict) -> dict:
-        row = self.rows[shot_ref]
-        row.update(data)
-        return row
-
-
-class FakeExportRepository:
-    def __init__(self) -> None:
-        self.rows: dict[str, dict] = {}
-
-    async def create_export(self, project_id: UUID, format: str, resolution: str) -> dict:
-        now = datetime.now(UTC)
-        export_id = str(uuid4())
-        row = {
-            "id": export_id,
-            "project_id": str(project_id),
-            "status": "pending",
-            "progress": 0.0,
-            "format": format,
-            "resolution": resolution,
-            "output_url": None,
-            "error_message": None,
-            "created_at": now,
-            "updated_at": now,
-        }
-        self.rows[export_id] = row
-        return row
-
-    async def get_by_id(self, export_id: UUID) -> dict | None:
-        return self.rows.get(str(export_id))
-
-
-class FakeActivityRepository:
-    async def get_recent(self, project_id: UUID, limit: int = 20) -> list[dict]:
-        _ = (project_id, limit)
-        return []
-
-
-@pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient, None, None]:
-    fake_supabase = FakeSupabase()
-    fake_users = FakeUserRepository()
-    fake_projects = FakeProjectRepository()
-    fake_chat = FakeChatRepository()
-    fake_assets = FakeAssetRepository()
-    fake_shots = FakeShotRepository()
-    fake_exports = FakeExportRepository()
-    fake_activity = FakeActivityRepository()
-
-    app.dependency_overrides[get_supabase] = lambda: fake_supabase
-    app.dependency_overrides[get_user_repository] = lambda: fake_users
-    app.dependency_overrides[get_project_repository] = lambda: fake_projects
-    app.dependency_overrides[get_chat_repository] = lambda: fake_chat
-    app.dependency_overrides[get_asset_repository] = lambda: fake_assets
-    app.dependency_overrides[get_shot_repository] = lambda: fake_shots
-    app.dependency_overrides[get_export_repository] = lambda: fake_exports
-    app.dependency_overrides[get_activity_log_repository] = lambda: fake_activity
-    app.state.fake_supabase = fake_supabase
-    app.state.fake_projects = fake_projects
-
-    monkeypatch.setattr(ws, "get_supabase", lambda: fake_supabase)
-    monkeypatch.setattr(access, "get_project_repository", lambda: fake_projects)
-
-    with TestClient(app) as test_client:
-        yield test_client
-
-    app.dependency_overrides.clear()
-    del app.state.fake_supabase
-    del app.state.fake_projects
+PNG_BYTES = b"\x89PNG\r\n\x1a\nstub-png"
 
 
 def _signup_and_token(client: TestClient, email: str) -> str:
@@ -449,6 +40,99 @@ def _create_project(client: TestClient, token: str, name: str = "Contract Projec
     project_id = response.json()["id"]
     UUID(project_id)
     return project_id
+
+
+def test_project_create_exposes_default_config(client: TestClient) -> None:
+    token = _signup_and_token(client, "project-default-config@example.com")
+
+    response = client.post(
+        "/projects",
+        json={"name": "Default Config Project"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 201, response.text
+    payload = response.json()
+    assert payload["config"] == {
+        "aspect_ratio": "16:9",
+        "target_resolution": "1080p",
+        "frame_rate": 24,
+        "target_stage": "assembly",
+        "skip_audio": False,
+        "qc_required": False,
+        "require_approval": False,
+        "target_duration": None,
+    }
+
+
+def test_project_default_config_endpoint_exposes_backend_defaults(client: TestClient) -> None:
+    token = _signup_and_token(client, "project-default-config-endpoint@example.com")
+
+    response = client.get(
+        "/projects/default-config",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "config": {
+            "aspect_ratio": "16:9",
+            "target_resolution": "1080p",
+            "frame_rate": 24,
+            "target_stage": "assembly",
+            "skip_audio": False,
+            "qc_required": False,
+            "require_approval": False,
+            "target_duration": None,
+        }
+    }
+
+
+def test_stream_chat_completion_includes_assistant_metadata(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = _signup_and_token(client, "chat-stream-metadata@example.com")
+    project_id = _create_project(client, token, "Metadata Project")
+
+    async def fake_process_message(self, project_id: UUID, user_content: str) -> IdeationChatResult:
+        _ = (self, project_id, user_content)
+        return IdeationChatResult(
+            assistant_content="Need a few answers first.",
+            metadata={
+                "type": "clarification_required",
+                "questions": [{"question": "What style?", "options": ["Cinematic"]}],
+            },
+        )
+
+    monkeypatch.setattr(
+        "app.api.routes.chat.IdeationChatService.process_message",
+        fake_process_message,
+    )
+
+    response = client.post(
+        f"/projects/{project_id}/messages/stream",
+        json={"content": "Make an ad"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200, response.text
+
+    message_event = None
+    for line in response.text.splitlines():
+        if not line.startswith("data: "):
+            continue
+        payload = line[6:]
+        if payload == "[DONE]":
+            continue
+        parsed = json.loads(payload)
+        if parsed.get("type") == "message":
+            message_event = parsed
+            break
+
+    assert message_event is not None
+    assert message_event["message"]["metadata"]["type"] == "clarification_required"
+    assert message_event["message"]["metadata"]["questions"][0]["question"] == "What style?"
 
 
 def test_auth_signup_includes_frontend_compatible_session_payload(client: TestClient) -> None:
@@ -534,6 +218,60 @@ def test_auth_logout_revokes_current_bearer_token(client: TestClient) -> None:
 
     me = client.get("/auth/me", headers=headers)
     assert me.status_code == 401, me.text
+
+
+def test_auth_refresh_returns_frontend_compatible_session_payload(client: TestClient) -> None:
+    signup = client.post(
+        "/auth/signup",
+        json={
+            "email": "refresh@example.com",
+            "password": "password123",
+            "full_name": "Refresh User",
+        },
+    )
+    assert signup.status_code == 201, signup.text
+    refresh_token = signup.json()["refresh_token"]
+
+    refreshed = client.post(
+        "/auth/refresh",
+        json={"refresh_token": refresh_token},
+    )
+
+    assert refreshed.status_code == 200, refreshed.text
+    payload = refreshed.json()
+    assert payload["access_token"]
+    assert payload["refresh_token"]
+    assert payload["session"]["access_token"] == payload["access_token"]
+    assert payload["session"]["refresh_token"] == payload["refresh_token"]
+    assert payload["session"]["expires_at"]
+    assert payload["user"]["email"] == "refresh@example.com"
+
+
+def test_authenticated_rate_limit_uses_bearer_identity_and_429_includes_request_id(
+    client: TestClient,
+) -> None:
+    original_limits = dict(rate_limiter._limits)
+    rate_limiter._buckets.clear()
+    try:
+        token_a = _signup_and_token(client, "ratelimit-a@example.com")
+        token_b = _signup_and_token(client, "ratelimit-b@example.com")
+        rate_limiter._limits["auth"] = (1 / 3600, 1)
+        rate_limiter._buckets.clear()
+
+        first = client.get("/auth/me", headers={"Authorization": f"Bearer {token_a}"})
+        second = client.get("/auth/me", headers={"Authorization": f"Bearer {token_b}"})
+        limited = client.get("/auth/me", headers={"Authorization": f"Bearer {token_a}"})
+    finally:
+        rate_limiter._limits = original_limits
+        rate_limiter._buckets.clear()
+
+    assert first.status_code == 200, first.text
+    assert second.status_code == 200, second.text
+    assert limited.status_code == 429, limited.text
+    assert limited.headers["X-Request-ID"]
+    payload = limited.json()
+    assert payload["code"] == "RATE_LIMIT_EXCEEDED"
+    assert payload["requestId"] == limited.headers["X-Request-ID"]
 
 
 def test_forgot_password_uses_supabase_and_frontend_reset_redirect(client: TestClient) -> None:
@@ -633,6 +371,83 @@ def test_auth_login_invalid_credentials_returns_normalized_error(client: TestCli
     assert payload["requestId"]
 
 
+def test_pipeline_continue_stage_returns_pipeline_payload(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = _signup_and_token(client, "continue-stage@example.com")
+    project_id = _create_project(client, token, "Continue Stage")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    status = PipelineStatus(
+        current_phase=Phase.ASSET_GENERATION,
+        status="stage_complete",
+        started_at=datetime.now(UTC).isoformat(),
+    )
+
+    class _OrchestratorStub:
+        async def get_context(self, _project_id: UUID) -> dict[str, object]:
+            return {}
+
+    async def _noop_continue(_project_id: UUID) -> None:
+        return None
+
+    async def _fake_status(_project_id: UUID) -> PipelineStatus:
+        return status
+
+    monkeypatch.setattr(pipeline_routes, "continue_pipeline_stage", _noop_continue)
+    monkeypatch.setattr(pipeline_routes, "get_pipeline_status", _fake_status)
+    monkeypatch.setattr(pipeline_routes, "get_pipeline_orchestrator", lambda: _OrchestratorStub())
+
+    response = client.post(f"/projects/{project_id}/pipeline/continue-stage", headers=headers)
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["data"]["pipeline"]["project_id"] == project_id
+    assert payload["data"]["pipeline"]["status"] == "stage_complete"
+
+
+def test_pipeline_extend_scope_returns_pipeline_payload(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = _signup_and_token(client, "extend-scope@example.com")
+    project_id = _create_project(client, token, "Extend Scope")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    status = PipelineStatus(
+        current_phase=Phase.ASSET_GENERATION,
+        status="running",
+        started_at=datetime.now(UTC).isoformat(),
+    )
+
+    class _OrchestratorStub:
+        async def get_context(self, _project_id: UUID) -> dict[str, object]:
+            return {}
+
+    async def _noop_extend(_project_id: UUID, _target_stage: str) -> None:
+        return None
+
+    async def _fake_status(_project_id: UUID) -> PipelineStatus:
+        return status
+
+    monkeypatch.setattr(pipeline_routes, "extend_pipeline_scope", _noop_extend)
+    monkeypatch.setattr(pipeline_routes, "get_pipeline_status", _fake_status)
+    monkeypatch.setattr(pipeline_routes, "get_pipeline_orchestrator", lambda: _OrchestratorStub())
+
+    response = client.post(
+        f"/projects/{project_id}/pipeline/extend-scope",
+        headers=headers,
+        json={"target_stage": "videos"},
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["data"]["pipeline"]["project_id"] == project_id
+    assert payload["data"]["pipeline"]["status"] == "running"
+    assert payload["data"]["target_stage"] == "videos"
+
+
 def test_http_exception_responses_include_normalized_error_contract(client: TestClient) -> None:
     response = client.get(
         "/projects/not-a-uuid",
@@ -665,8 +480,197 @@ def test_project_search_delegates_to_repository_pagination(client: TestClient) -
     payload = response.json()
     assert payload["total"] == 2
     assert [item["name"] for item in payload["items"]] == ["Alpha Retrospective"]
+    assert "config" not in payload["items"][0]
     assert client.app.state.fake_projects.get_by_user_calls[-1]["search"] == "alpha"
     assert client.app.state.fake_projects.count_by_user_calls[-1]["search"] == "alpha"
+
+
+def test_project_patch_updates_generation_config(client: TestClient) -> None:
+    token = _signup_and_token(client, "project-update-config@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    project_id = _create_project(client, token, "Patchable Project")
+
+    response = client.patch(
+        f"/projects/{project_id}",
+        json={
+            "target_stage": "videos",
+            "skip_audio": True,
+            "qc_required": True,
+            "require_approval": True,
+        },
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["config"]["target_stage"] == "videos"
+    assert payload["config"]["skip_audio"] is True
+    assert payload["config"]["qc_required"] is True
+    assert payload["config"]["require_approval"] is True
+    assert client.app.state.fake_projects.rows[project_id]["user_preferences"] == {
+        "aspect_ratio": "16:9",
+        "target_resolution": "1080p",
+        "frame_rate": 24,
+        "target_stage": "videos",
+        "skip_audio": True,
+        "qc_required": True,
+        "require_approval": True,
+    }
+
+
+def test_project_patch_preserves_untouched_generation_config_fields(client: TestClient) -> None:
+    token = _signup_and_token(client, "project-patch-preserve@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    created = client.post(
+        "/projects",
+        json={
+            "name": "Config Preserve Project",
+            "aspect_ratio": "9:16",
+            "resolution": "4k",
+            "frame_rate": 30,
+            "target_duration": 42,
+            "target_stage": "images",
+            "skip_audio": False,
+            "qc_required": True,
+            "require_approval": True,
+        },
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    project_id = created.json()["id"]
+
+    response = client.patch(
+        f"/projects/{project_id}",
+        json={"target_stage": "videos"},
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+
+    payload = response.json()
+    assert payload["config"] == {
+        "aspect_ratio": "9:16",
+        "target_resolution": "4k",
+        "frame_rate": 30,
+        "target_duration": 42,
+        "target_stage": "videos",
+        "skip_audio": False,
+        "qc_required": True,
+        "require_approval": True,
+    }
+    assert client.app.state.fake_projects.rows[project_id]["user_preferences"] == {
+        "aspect_ratio": "9:16",
+        "target_resolution": "4k",
+        "frame_rate": 30,
+        "target_duration": 42,
+        "target_stage": "videos",
+        "skip_audio": False,
+        "qc_required": True,
+        "require_approval": True,
+    }
+
+
+def test_project_patch_non_config_preserves_legacy_resolution_preferences(
+    client: TestClient,
+) -> None:
+    token = _signup_and_token(client, "project-legacy-resolution@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    project_id = _create_project(client, token, "Legacy Config Project")
+
+    legacy_preferences = {
+        "aspect_ratio": "9:16",
+        "resolution": "4k",
+        "frame_rate": 30,
+        "target_duration": 42,
+        "target_stage": "videos",
+        "skip_audio": True,
+        "qc_required": True,
+        "require_approval": True,
+    }
+    client.app.state.fake_projects.rows[project_id]["user_preferences"] = dict(legacy_preferences)
+
+    response = client.patch(
+        f"/projects/{project_id}",
+        json={"description": "Updated description only"},
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+
+    payload = response.json()
+    assert payload["description"] == "Updated description only"
+    assert payload["config"] == {
+        "aspect_ratio": "9:16",
+        "target_resolution": "4k",
+        "frame_rate": 30,
+        "target_duration": 42,
+        "target_stage": "videos",
+        "skip_audio": True,
+        "qc_required": True,
+        "require_approval": True,
+    }
+    assert client.app.state.fake_projects.rows[project_id]["user_preferences"] == legacy_preferences
+
+
+def test_duplicate_project_preserves_description_preferences_and_script(
+    client: TestClient,
+) -> None:
+    token = _signup_and_token(client, "duplicate-project@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    created = client.post(
+        "/projects",
+        json={
+            "name": "Original Project",
+            "description": "Keep this description",
+            "aspect_ratio": "9:16",
+            "resolution": "4k",
+            "frame_rate": 30,
+            "target_duration": 42,
+            "target_stage": "videos",
+            "skip_audio": True,
+            "qc_required": True,
+            "require_approval": True,
+        },
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    source_project_id = created.json()["id"]
+    client.app.state.fake_projects.rows[source_project_id]["master_script"] = {
+        "metadata": {"title": "Original Script"},
+    }
+
+    duplicated = client.post(
+        f"/projects/{source_project_id}/duplicate",
+        headers=headers,
+    )
+    assert duplicated.status_code == 201, duplicated.text
+
+    duplicate_id = duplicated.json()["id"]
+    duplicate = client.app.state.fake_projects.rows[duplicate_id]
+    duplicate_payload = duplicated.json()
+
+    assert duplicate["description"] == "Keep this description"
+    assert duplicate["master_script"] == {"metadata": {"title": "Original Script"}}
+    assert duplicate["user_preferences"] == {
+        "aspect_ratio": "9:16",
+        "target_resolution": "4k",
+        "frame_rate": 30,
+        "target_stage": "videos",
+        "skip_audio": True,
+        "target_duration": 42,
+        "qc_required": True,
+        "require_approval": True,
+    }
+    assert duplicate_payload["config"] == {
+        "aspect_ratio": "9:16",
+        "target_resolution": "4k",
+        "frame_rate": 30,
+        "target_stage": "videos",
+        "skip_audio": True,
+        "target_duration": 42,
+        "qc_required": True,
+        "require_approval": True,
+    }
 
 
 def test_chat_stream_alias_accepts_message_payload(client: TestClient) -> None:
@@ -684,10 +688,40 @@ def test_chat_stream_alias_accepts_message_payload(client: TestClient) -> None:
     assert "data: [DONE]" in response.text
 
 
-def test_pipeline_endpoints_use_real_status_payload(client: TestClient) -> None:
+def test_pipeline_endpoints_use_real_status_payload(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     token = _signup_and_token(client, "pipeline@example.com")
     project_id = _create_project(client, token)
     headers = {"Authorization": f"Bearer {token}"}
+    monkeypatch.setattr("app.pipeline.readiness.settings.VEO3_API_URL", "https://video.example")
+    monkeypatch.setattr(
+        "app.pipeline.readiness.settings.AUDIO_TTS_API_URL", "https://audio.example"
+    )
+    monkeypatch.setattr(
+        "app.pipeline.readiness.settings.ASSEMBLY_API_URL", "https://assembly.example"
+    )
+    monkeypatch.setattr("app.pipeline.readiness.settings.ASSEMBLY_USE_LOCAL_FFMPEG", False)
+    status = PipelineStatus(
+        current_phase=Phase.IDEATION,
+        status="running",
+        started_at=datetime.now(UTC).isoformat(),
+    )
+
+    class _OrchestratorStub:
+        async def get_context(self, _project_id: UUID) -> dict[str, object]:
+            return {}
+
+    async def _noop_start(*_args, **_kwargs) -> None:
+        return None
+
+    async def _fake_status(_project_id: UUID) -> PipelineStatus:
+        return status
+
+    monkeypatch.setattr(pipeline_routes, "start_pipeline_for_project", _noop_start)
+    monkeypatch.setattr(pipeline_routes, "get_pipeline_status", _fake_status)
+    monkeypatch.setattr(pipeline_routes, "get_pipeline_orchestrator", lambda: _OrchestratorStub())
 
     started = client.post(f"/projects/{project_id}/pipeline/start", headers=headers)
     assert started.status_code == 200, started.text
@@ -699,18 +733,100 @@ def test_pipeline_endpoints_use_real_status_payload(client: TestClient) -> None:
     assert "phases" in payload
 
 
+def test_pipeline_readiness_endpoint_reports_missing_video_provider(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = _signup_and_token(client, "pipeline-readiness@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    created = client.post(
+        "/projects",
+        json={
+            "name": "Readiness Project",
+            "target_stage": "assembly",
+            "skip_audio": True,
+        },
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    project_id = created.json()["id"]
+
+    monkeypatch.setattr("app.pipeline.readiness.settings.VEO3_API_URL", None)
+    monkeypatch.setattr("app.pipeline.readiness.settings.VIDEO_PROVIDER_API_URL", None)
+    monkeypatch.setattr("app.pipeline.readiness.settings.VIDEO_PROVIDER_FALLBACK_API_URL", None)
+    monkeypatch.setattr(
+        "app.pipeline.readiness.settings.ASSEMBLY_API_URL", "https://assembly.example"
+    )
+    monkeypatch.setattr("app.pipeline.readiness.settings.ASSEMBLY_USE_LOCAL_FFMPEG", False)
+
+    response = client.get(
+        f"/projects/{project_id}/pipeline/readiness",
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["ready"] is False
+    assert payload["qc_required"] is False
+    assert payload["require_approval"] is False
+    assert payload["blockers"][0]["code"] == "missing_video_provider"
+    assert payload["recommended_scope"] == {
+        "target_stage": "images",
+        "skip_audio": True,
+        "qc_required": False,
+        "require_approval": False,
+    }
+
+
+def test_pipeline_start_returns_conflict_when_media_readiness_is_blocked(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = _signup_and_token(client, "pipeline-start-blocked@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    created = client.post(
+        "/projects",
+        json={
+            "name": "Blocked Pipeline Project",
+            "target_stage": "assembly",
+            "skip_audio": True,
+        },
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    project_id = created.json()["id"]
+
+    monkeypatch.setattr("app.pipeline.readiness.settings.VEO3_API_URL", None)
+    monkeypatch.setattr("app.pipeline.readiness.settings.VIDEO_PROVIDER_API_URL", None)
+    monkeypatch.setattr("app.pipeline.readiness.settings.VIDEO_PROVIDER_FALLBACK_API_URL", None)
+    monkeypatch.setattr(
+        "app.pipeline.readiness.settings.ASSEMBLY_API_URL", "https://assembly.example"
+    )
+    monkeypatch.setattr("app.pipeline.readiness.settings.ASSEMBLY_USE_LOCAL_FFMPEG", False)
+
+    response = client.post(
+        f"/projects/{project_id}/pipeline/start",
+        headers=headers,
+    )
+
+    assert response.status_code == 409, response.text
+    payload = response.json()
+    assert payload["code"] == "PIPELINE_NOT_READY"
+    assert payload["details"]["blockers"][0]["code"] == "missing_video_provider"
+
+
 def test_websocket_requires_auth_and_project_ownership(client: TestClient) -> None:
     owner_token = _signup_and_token(client, "ws-owner@example.com")
     other_token = _signup_and_token(client, "ws-other@example.com")
     project_id = _create_project(client, owner_token, "WS Project")
 
-    with pytest.raises(Exception):
-        with client.websocket_connect(f"/ws/{project_id}"):
-            pass
+    with client.websocket_connect(f"/ws/{project_id}") as socket:
+        with pytest.raises(Exception):
+            socket.receive_json()
 
-    with pytest.raises(Exception):
-        with client.websocket_connect(f"/ws/{project_id}?token={other_token}"):
-            pass
+    with client.websocket_connect(f"/ws/{project_id}?token={other_token}") as socket:
+        with pytest.raises(Exception):
+            socket.receive_json()
 
     with client.websocket_connect(f"/ws/{project_id}?token={owner_token}") as socket:
         payload = socket.receive_json()
@@ -766,6 +882,16 @@ def test_project_asset_upload_rejects_unsupported_content_type(
     assert "Unsupported file content type" in error_msg
 
 
+def test_asset_magic_bytes_validation_rejects_mismatched_content_type(tmp_path) -> None:
+    target = tmp_path / "payload.png"
+    target.write_bytes(b"MZ\x90\x00pretend-executable")
+
+    with pytest.raises(HTTPException) as exc_info:
+        asset_routes._validate_file_magic_bytes(target, "image/png")
+
+    assert exc_info.value.status_code == status.HTTP_415_UNSUPPORTED_MEDIA_TYPE
+
+
 def test_project_asset_upload_rejects_files_over_limit(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -779,7 +905,7 @@ def test_project_asset_upload_rejects_files_over_limit(
         f"/projects/{project_id}/assets/upload",
         headers=headers,
         data={"type": "image"},
-        files={"file": ("frame.png", b"0123456789", "image/png")},
+        files={"file": ("frame.png", PNG_BYTES + b"0123456789", "image/png")},
     )
 
     assert response.status_code == 413, response.text
@@ -798,7 +924,7 @@ def test_checkpoint_regenerate_rejects_cross_project_asset_ids(client: TestClien
         f"/projects/{project_b}/assets/upload",
         headers=headers,
         data={"type": "style_frame"},
-        files={"file": ("seed.png", b"seed-bytes", "image/png")},
+        files={"file": ("seed.png", PNG_BYTES, "image/png")},
     )
     assert created.status_code == 200, created.text
     foreign_asset_id = created.json()["asset"]["id"]
@@ -824,7 +950,7 @@ def test_asset_details_endpoint_enforces_project_scope(client: TestClient) -> No
         f"/projects/{project_b}/assets/upload",
         headers=headers,
         data={"type": "style_frame"},
-        files={"file": ("seed.png", b"seed-bytes", "image/png")},
+        files={"file": ("seed.png", PNG_BYTES, "image/png")},
     )
     assert created.status_code == 200, created.text
     foreign_asset_id = created.json()["asset"]["id"]

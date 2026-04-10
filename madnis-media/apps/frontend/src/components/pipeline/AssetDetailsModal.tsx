@@ -2,6 +2,7 @@ import React, { useState } from 'react'
 import { Card } from '../ui/Card'
 import { Badge } from '../ui/Badge'
 import type { AssetDetails } from './types'
+import { useClipboard } from '../../hooks/useClipboard'
 import {
   Image,
   AlertCircle,
@@ -17,17 +18,11 @@ interface AssetDetailsModalProps {
 }
 
 const CopyButton: React.FC<{ text: string }> = ({ text }) => {
-  const [copied, setCopied] = useState(false)
-
-  const handleCopy = async () => {
-    await navigator.clipboard.writeText(text)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
-  }
+  const { copy, copied } = useClipboard()
 
   return (
     <button
-      onClick={handleCopy}
+      onClick={() => copy(text)}
       className="p-1.5 rounded-md hover:bg-surface-100 dark:hover:bg-surface-800 text-surface-500 hover:text-surface-700 dark:text-surface-400 dark:hover:text-surface-200 transition-colors"
       title={copied ? 'Copied!' : 'Copy to clipboard'}
     >

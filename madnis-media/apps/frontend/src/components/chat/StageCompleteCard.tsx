@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
-import { usePipelineStore } from '@/stores/pipelineStore'
+import { useContinueStage, useExtendScope } from '@/hooks/usePipeline'
 import { cn } from '@/lib/utils'
 
 const STAGE_LABELS: Record<string, string> = {
@@ -28,7 +28,8 @@ export function StageCompleteCard({
   canContinue,
   className,
 }: StageCompleteCardProps) {
-  const { continueStage, extendScope } = usePipelineStore()
+  const continueStage = useContinueStage()
+  const extendScope = useExtendScope()
   const [loading, setLoading] = useState(false)
 
   const completedLabel = STAGE_LABELS[completed] || completed
@@ -37,9 +38,9 @@ export function StageCompleteCard({
   const handleContinue = async () => {
     setLoading(true)
     try {
-      await continueStage(projectId)
+      await continueStage.mutateAsync(projectId)
     } catch {
-      // error is handled in the store
+      // error is handled by the caller path
     } finally {
       setLoading(false)
     }
@@ -49,9 +50,9 @@ export function StageCompleteCard({
     if (!next) return
     setLoading(true)
     try {
-      await extendScope(projectId, next)
+      await extendScope.mutateAsync({ projectId, targetStage: next })
     } catch {
-      // error is handled in the store
+      // error is handled by the caller path
     } finally {
       setLoading(false)
     }

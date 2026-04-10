@@ -14,6 +14,7 @@ build/
 .env
 .env.local
 .env.*.local
+.env.test
 
 # IDE
 .idea/
@@ -42,3 +43,4 @@ htmlcov/
 
 # Supabase
 .supabase/
+supabase/.temp/

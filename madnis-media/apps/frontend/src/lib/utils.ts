@@ -41,8 +41,9 @@ export function getInitials(name: string): string {
     .slice(0, 2)
 }
 
-export function generateId(): string {
-  return Math.random().toString(36).substring(2, 9)
+export function generateId(prefix?: string): string {
+  const id = `${Date.now()}_${Math.random().toString(36).substring(2, 11)}`
+  return prefix ? `${prefix}_${id}` : id
 }
 
 export function sleep(ms: number): Promise<void> {

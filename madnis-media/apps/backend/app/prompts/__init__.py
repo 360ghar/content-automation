@@ -22,6 +22,7 @@ from enum import Enum
 
 class ShotType(str, Enum):
     """Shot types with corresponding camera descriptions."""
+
     ESTABLISHING_WIDE = "establishing_wide"
     MEDIUM_SHOT = "medium_shot"
     CLOSE_UP = "close_up"
@@ -38,6 +39,7 @@ class ShotType(str, Enum):
 
 class CameraMovement(str, Enum):
     """Camera movement types with Veo-optimized keywords."""
+
     STATIC = "static"
     DOLLY_IN = "dolly_in"
     DOLLY_OUT = "dolly_out"
@@ -57,6 +59,7 @@ class CameraMovement(str, Enum):
 
 class LightingStyle(str, Enum):
     """Lighting styles with detailed descriptions."""
+
     NATURALISTIC = "naturalistic"
     HIGH_KEY = "high_key"
     LOW_KEY = "low_key"
@@ -75,6 +78,7 @@ class LightingStyle(str, Enum):
 
 class TimeOfDay(str, Enum):
     """Time of day with corresponding lighting descriptions."""
+
     DAWN = "dawn"
     GOLDEN_HOUR_MORNING = "golden_hour_morning"
     MORNING = "morning"
@@ -224,8 +228,16 @@ class PromptTemplates:
         movement: str | CameraMovement | None = None,
     ) -> str:
         """Get camera description for a shot type and optional movement."""
-        shot_key = shot_type.value if isinstance(shot_type, ShotType) else str(shot_type or "medium_shot")
-        movement_key = movement.value if isinstance(movement, CameraMovement) else str(movement).lower() if movement else None
+        shot_key = (
+            shot_type.value if isinstance(shot_type, ShotType) else str(shot_type or "medium_shot")
+        )
+        movement_key = (
+            movement.value
+            if isinstance(movement, CameraMovement)
+            else str(movement).lower()
+            if movement
+            else None
+        )
 
         parts = [SHOT_TYPE_CAMERA_DESCRIPTIONS.get(shot_key, shot_key.replace("_", " "))]
 
@@ -244,8 +256,20 @@ class PromptTemplates:
         """Get lighting description combining style, time of day, and notes."""
         parts = []
 
-        style_key = style.value if isinstance(style, LightingStyle) else str(style).lower() if style else None
-        time_key = time_of_day.value if isinstance(time_of_day, TimeOfDay) else str(time_of_day).lower() if time_of_day else None
+        style_key = (
+            style.value
+            if isinstance(style, LightingStyle)
+            else str(style).lower()
+            if style
+            else None
+        )
+        time_key = (
+            time_of_day.value
+            if isinstance(time_of_day, TimeOfDay)
+            else str(time_of_day).lower()
+            if time_of_day
+            else None
+        )
 
         if style_key and style_key in LIGHTING_DESCRIPTIONS:
             parts.append(LIGHTING_DESCRIPTIONS[style_key])
@@ -271,7 +295,11 @@ class PromptTemplates:
         parts = []
 
         # Default composition based on shot type
-        shot_key = shot_type.value if isinstance(shot_type, ShotType) else str(shot_type or "medium_shot").lower()
+        shot_key = (
+            shot_type.value
+            if isinstance(shot_type, ShotType)
+            else str(shot_type or "medium_shot").lower()
+        )
 
         if shot_key in ["close_up", "extreme_close_up"]:
             parts.append("shallow depth of field, subject isolation")
@@ -313,7 +341,7 @@ class PromptTemplates:
             parts.append(f"[{delivery_note}]")
 
         # Add colon syntax (critical for Veo)
-        parts.append('says:')
+        parts.append("says:")
 
         # Add quoted line
         parts.append(f'"{line}"')

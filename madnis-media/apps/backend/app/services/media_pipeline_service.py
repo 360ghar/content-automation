@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 import shutil
 import tempfile
 from dataclasses import dataclass
@@ -12,6 +13,23 @@ import httpx
 
 from app.core.config import settings
 from app.core.exceptions import AIServiceError
+from app.services.circuit_breaker import CircuitBreakerRegistry
+from app.services.media_pipeline_planner import (
+    MediaProviderRequest,
+    build_audio_mix_filters,
+    build_color_grade_filter,
+    build_video_provider_requests,
+    build_xfade_filter_chain,
+    format_concat_demuxer_list,
+    map_contrast,
+    map_saturation,
+    map_temperature,
+    resolve_export_profile,
+    resolve_resolution,
+)
+from app.utils.storage import resolve_storage_root
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -25,7 +43,12 @@ class GeneratedMediaAsset:
 class MediaPipelineService:
     def __init__(self):
         self._client = httpx.AsyncClient(timeout=httpx.Timeout(240.0))
-        self._storage_root = self._resolve_storage_root()
+        self._storage_root = resolve_storage_root()
+        self._video_failover_timeout_seconds = settings.VIDEO_FAILOVER_TIMEOUT
+        self._circuit_breakers = CircuitBreakerRegistry()
+        # PRD #84: Cache voice IDs per character to reuse the same voice
+        # across all dialogue lines for a given character.
+        self._character_voice_cache: dict[str, str] = {}
 
     async def __aenter__(self) -> "MediaPipelineService":
         return self
@@ -43,8 +66,16 @@ class MediaPipelineService:
         duration_seconds: float,
         start_frame_url: str | None,
         shot_id: str,
+        mode: str = "animated",
     ) -> GeneratedMediaAsset:
-        errors: list[str] = []
+        if mode == "static_with_ken_burns" and start_frame_url:
+            return await self._generate_ken_burns(
+                start_frame_url=start_frame_url,
+                duration_seconds=duration_seconds,
+                shot_id=shot_id,
+                prompt=prompt,
+            )
+
         payload = {
             "model": settings.VIDEO_PROVIDER_MODEL,
             "prompt": prompt,
@@ -52,45 +83,183 @@ class MediaPipelineService:
             "start_frame_url": start_frame_url,
             "shot_id": shot_id,
         }
+        providers = build_video_provider_requests(
+            veo3_url=settings.VEO3_API_URL,
+            veo3_api_key=settings.VEO3_API_KEY,
+            primary_url=settings.VIDEO_PROVIDER_API_URL,
+            primary_api_key=settings.VIDEO_PROVIDER_API_KEY,
+            fallback_url=settings.VIDEO_PROVIDER_FALLBACK_API_URL,
+            fallback_api_key=settings.VIDEO_PROVIDER_FALLBACK_API_KEY,
+            failover_timeout_seconds=self._video_failover_timeout_seconds,
+        )
+        return await self._try_providers(
+            providers,
+            payload,
+            operation_label="Video generation",
+            expected_type="video",
+        )
 
-        if settings.VEO3_API_URL:
-            try:
-                return await self._request_media_payload(
-                    endpoint=settings.VEO3_API_URL,
-                    payload=payload,
-                    api_key=settings.VEO3_API_KEY,
-                    provider="veo3",
-                    expected_type="video",
+    async def _generate_ken_burns(
+        self,
+        *,
+        start_frame_url: str,
+        duration_seconds: float,
+        shot_id: str,
+        prompt: str,
+    ) -> GeneratedMediaAsset:
+        """Generate a Ken Burns zoom/pan effect from a static image using FFmpeg zoompan."""
+        ffmpeg_bin = settings.ASSEMBLY_FFMPEG_BIN
+        if not shutil.which(ffmpeg_bin):
+            raise AIServiceError(f"FFmpeg binary not found: {ffmpeg_bin}")
+
+        # Resolve the image to a local path (must be a local file for FFmpeg input)
+        image_path = self._resolve_local_media_path(start_frame_url)
+        if not image_path.exists():
+            # If it's a remote URL, download it first
+            if start_frame_url.startswith("http://") or start_frame_url.startswith("https://"):
+                resp = await self._client.get(start_frame_url)
+                resp.raise_for_status()
+                image_data = resp.content
+                project_tmp = self._storage_root / "projects" / "_ken_burns" / "tmp"
+                project_tmp.mkdir(parents=True, exist_ok=True)
+                image_path = project_tmp / f"{shot_id}_input.png"
+                await asyncio.to_thread(image_path.write_bytes, image_data)
+            else:
+                raise AIServiceError(f"Ken Burns source image not found: {start_frame_url}")
+
+        project_tmp = self._storage_root / "projects" / "_ken_burns" / "tmp"
+        project_tmp.mkdir(parents=True, exist_ok=True)
+
+        with tempfile.TemporaryDirectory(dir=project_tmp) as temp_dir:
+            output_path = Path(temp_dir) / f"{shot_id}_kenburns.mp4"
+            fps = 24
+            total_frames = int(duration_seconds * fps)
+
+            # zoompan: start at 100% zoom, end at 130% zoom (subtle Ken Burns effect)
+            # The 'z' expression interpolates linearly from 1.0 to 1.3 across all frames.
+            zoompan_filter = (
+                f"zoompan=z='min(1.0+0.3*on/{total_frames}',1.5)':"
+                f"d={total_frames}:fps={fps}:s=1920x1080"
+            )
+
+            await self._run_command(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-i",
+                    str(image_path),
+                    "-vf",
+                    zoompan_filter,
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-an",
+                    str(output_path),
+                ],
+                "Ken Burns generation",
+            )
+
+            return GeneratedMediaAsset(
+                bytes_data=await self._read_file_chunks(output_path),
+                extension="mp4",
+                provider="ffmpeg_ken_burns",
+                metadata={
+                    "shot_id": shot_id,
+                    "mode": "static_with_ken_burns",
+                    "duration_seconds": duration_seconds,
+                },
+            )
+
+    async def _request_media_payload_with_timeout(
+        self,
+        *,
+        endpoint: str,
+        payload: dict[str, Any],
+        api_key: str | None,
+        provider: str,
+        expected_type: str,
+        timeout_seconds: float | None,
+    ) -> GeneratedMediaAsset:
+        request = self._request_media_payload(
+            endpoint=endpoint,
+            payload=payload,
+            api_key=api_key,
+            provider=provider,
+            expected_type=expected_type,
+        )
+
+        if timeout_seconds is None:
+            return await request
+
+        try:
+            return await asyncio.wait_for(request, timeout=timeout_seconds)
+        except asyncio.TimeoutError as exc:
+            raise AIServiceError(f"{provider} timed out after {timeout_seconds:.1f}s") from exc
+
+    async def _try_providers(
+        self,
+        providers: list[MediaProviderRequest],
+        payload: dict[str, Any],
+        *,
+        operation_label: str,
+        expected_type: str,
+        prior_errors: list[str] | None = None,
+    ) -> GeneratedMediaAsset:
+        errors: list[str] = list(prior_errors) if prior_errors else []
+        if not providers and not errors:
+            raise AIServiceError(f"{operation_label} failed: no providers configured")
+
+        # Partition providers into those allowed by circuit breaker and those skipped
+        allowed: list[MediaProviderRequest] = []
+        skipped: list[MediaProviderRequest] = []
+        for request in providers:
+            breaker = self._circuit_breakers.get(request.provider)
+            if breaker.allow_request():
+                allowed.append(request)
+            else:
+                skipped.append(request)
+                logger.warning(
+                    "[%s] Skipping provider %s — circuit breaker open",
+                    operation_label,
+                    request.provider,
                 )
-            except Exception as exc:
-                errors.append(f"veo3: {exc}")
 
-        if settings.VIDEO_PROVIDER_API_URL:
+        # If ALL providers are circuit-broken, fall back to the first one (degraded mode)
+        if not allowed and skipped:
+            logger.error(
+                "[%s] All %d providers circuit-broken, attempting first provider in degraded mode",
+                operation_label,
+                len(skipped),
+            )
+            allowed = [skipped[0]]
+
+        for request in allowed:
+            breaker = self._circuit_breakers.get(request.provider)
             try:
-                return await self._request_media_payload(
-                    endpoint=settings.VIDEO_PROVIDER_API_URL,
+                result = await self._request_media_payload_with_timeout(
+                    endpoint=request.endpoint,
                     payload=payload,
-                    api_key=settings.VIDEO_PROVIDER_API_KEY,
-                    provider="video_provider",
-                    expected_type="video",
+                    api_key=request.api_key,
+                    provider=request.provider,
+                    expected_type=expected_type,
+                    timeout_seconds=request.timeout_seconds,
                 )
-            except Exception as exc:
-                errors.append(f"video_provider: {exc}")
-
-        if settings.VIDEO_PROVIDER_FALLBACK_API_URL:
-            try:
-                return await self._request_media_payload(
-                    endpoint=settings.VIDEO_PROVIDER_FALLBACK_API_URL,
-                    payload=payload,
-                    api_key=settings.VIDEO_PROVIDER_FALLBACK_API_KEY,
-                    provider="video_provider_fallback",
-                    expected_type="video",
-                )
-            except Exception as exc:
-                errors.append(f"video_provider_fallback: {exc}")
-
-        message = " | ".join(errors) or "no providers configured"
-        raise AIServiceError(f"Video generation failed: {message}")
+                breaker.record_success()
+                return result
+            except (
+                AIServiceError,
+                httpx.HTTPError,
+                httpx.TimeoutException,
+                ValueError,
+                RuntimeError,
+                OSError,
+            ) as exc:
+                breaker.record_failure()
+                errors.append(f"{request.provider}: {exc}")
+        raise AIServiceError(
+            f"{operation_label} failed: {' | '.join(errors) or 'no providers configured'}"
+        )
 
     async def generate_dialogue(
         self,
@@ -100,8 +269,10 @@ class MediaPipelineService:
         character_id: str,
         emotion: str | None,
         delivery_note: str | None,
+        voice: str | None = None,
     ) -> GeneratedMediaAsset:
         errors: list[str] = []
+        resolved_voice = voice or settings.AUDIO_TTS_VOICE
 
         if settings.ELEVENLABS_API_KEY and settings.ELEVENLABS_TTS_API_URL:
             try:
@@ -111,31 +282,35 @@ class MediaPipelineService:
                     character_id=character_id,
                     emotion=emotion,
                     delivery_note=delivery_note,
+                    voice=resolved_voice,
                 )
-            except Exception as exc:
+            except (AIServiceError, httpx.HTTPError, httpx.TimeoutException) as exc:
                 errors.append(f"elevenlabs_tts: {exc}")
 
+        payload = {
+            "text": text,
+            "voice": resolved_voice,
+            "shot_id": shot_id,
+            "character_id": character_id,
+            "emotion": emotion,
+            "delivery_note": delivery_note,
+        }
+        providers: list[MediaProviderRequest] = []
         if settings.AUDIO_TTS_API_URL:
-            try:
-                return await self._request_media_payload(
+            providers.append(
+                MediaProviderRequest(
                     endpoint=settings.AUDIO_TTS_API_URL,
-                    payload={
-                        "text": text,
-                        "voice": settings.AUDIO_TTS_VOICE,
-                        "shot_id": shot_id,
-                        "character_id": character_id,
-                        "emotion": emotion,
-                        "delivery_note": delivery_note,
-                    },
                     api_key=settings.AUDIO_TTS_API_KEY,
                     provider="tts_provider",
-                    expected_type="audio",
+                    timeout_seconds=None,
                 )
-            except Exception as exc:
-                errors.append(f"tts_provider: {exc}")
-
-        raise AIServiceError(
-            f"Dialogue generation failed: {' | '.join(errors) or 'no providers configured'}"
+            )
+        return await self._try_providers(
+            providers,
+            payload,
+            operation_label="Dialogue generation",
+            expected_type="audio",
+            prior_errors=errors,
         )
 
     async def generate_music(
@@ -144,40 +319,43 @@ class MediaPipelineService:
         genre: str | None,
         tempo_range: tuple[int, int] | None,
         emotional_arc: str | None,
+        duration_seconds: float | None = None,
     ) -> GeneratedMediaAsset:
-        errors: list[str] = []
+        # PRD #88: Clamp requested duration to 60-90s range so the music
+        # provider generates a track long enough to cover the act's duration.
+        # If no duration is supplied default to the minimum (60s).
+        clamped_duration = max(60.0, min(90.0, float(duration_seconds or 60.0)))
         payload = {
             "genre": genre,
             "tempo_range": tempo_range,
             "emotional_arc": emotional_arc,
+            "duration_seconds": clamped_duration,
         }
-
+        providers: list[MediaProviderRequest] = []
         if settings.SUNO_API_URL and settings.SUNO_API_KEY:
-            try:
-                return await self._request_media_payload(
+            providers.append(
+                MediaProviderRequest(
                     endpoint=settings.SUNO_API_URL,
-                    payload=payload,
                     api_key=settings.SUNO_API_KEY,
                     provider="suno",
-                    expected_type="audio",
+                    timeout_seconds=None,
                 )
-            except Exception as exc:
-                errors.append(f"suno: {exc}")
-
+            )
         if settings.AUDIO_MUSIC_API_URL:
-            try:
-                return await self._request_media_payload(
+            providers.append(
+                MediaProviderRequest(
                     endpoint=settings.AUDIO_MUSIC_API_URL,
-                    payload=payload,
                     api_key=settings.AUDIO_MUSIC_API_KEY,
                     provider="music_provider",
-                    expected_type="audio",
+                    timeout_seconds=None,
                 )
-            except Exception as exc:
-                errors.append(f"music_provider: {exc}")
-
-        message = " | ".join(errors) or "no providers configured"
-        raise AIServiceError(f"Music generation failed: {message}")
+            )
+        return await self._try_providers(
+            providers,
+            payload,
+            operation_label="Music generation",
+            expected_type="audio",
+        )
 
     async def generate_sfx(
         self,
@@ -188,7 +366,6 @@ class MediaPipelineService:
         volume: float,
         shot_id: str,
     ) -> GeneratedMediaAsset:
-        errors: list[str] = []
         payload = {
             "description": description,
             "timing_offset": timing_offset,
@@ -196,33 +373,31 @@ class MediaPipelineService:
             "volume": volume,
             "shot_id": shot_id,
         }
-
+        providers: list[MediaProviderRequest] = []
         if settings.ELEVENLABS_API_KEY and settings.ELEVENLABS_SFX_API_URL:
-            try:
-                return await self._request_media_payload(
+            providers.append(
+                MediaProviderRequest(
                     endpoint=settings.ELEVENLABS_SFX_API_URL,
-                    payload=payload,
                     api_key=settings.ELEVENLABS_API_KEY,
                     provider="elevenlabs_sfx",
-                    expected_type="audio",
+                    timeout_seconds=None,
                 )
-            except Exception as exc:
-                errors.append(f"elevenlabs_sfx: {exc}")
-
+            )
         if settings.AUDIO_SFX_API_URL:
-            try:
-                return await self._request_media_payload(
+            providers.append(
+                MediaProviderRequest(
                     endpoint=settings.AUDIO_SFX_API_URL,
-                    payload=payload,
                     api_key=settings.AUDIO_SFX_API_KEY,
                     provider="sfx_provider",
-                    expected_type="audio",
+                    timeout_seconds=None,
                 )
-            except Exception as exc:
-                errors.append(f"sfx_provider: {exc}")
-
-        message = " | ".join(errors) or "no providers configured"
-        raise AIServiceError(f"SFX generation failed: {message}")
+            )
+        return await self._try_providers(
+            providers,
+            payload,
+            operation_label="SFX generation",
+            expected_type="audio",
+        )
 
     async def assemble_export(
         self,
@@ -252,33 +427,37 @@ class MediaPipelineService:
                     fps=fps,
                     color_lut=color_lut,
                 )
-            except Exception as exc:
+            except (AIServiceError, OSError, ValueError) as exc:
                 errors.append(f"local_ffmpeg: {exc}")
 
+        payload = {
+            "project_id": project_id,
+            "video_files": video_files,
+            "dialogue_files": dialogue_files,
+            "music_files": music_files,
+            "sfx_files": sfx_files,
+            "color_lut": color_lut,
+            "resolution": resolution,
+            "fps": fps,
+            "transition_style": transition_style,
+        }
+        providers: list[MediaProviderRequest] = []
         if settings.ASSEMBLY_API_URL:
-            try:
-                return await self._request_media_payload(
+            providers.append(
+                MediaProviderRequest(
                     endpoint=settings.ASSEMBLY_API_URL,
-                    payload={
-                        "project_id": project_id,
-                        "video_files": video_files,
-                        "dialogue_files": dialogue_files,
-                        "music_files": music_files,
-                        "sfx_files": sfx_files,
-                        "color_lut": color_lut,
-                        "resolution": resolution,
-                        "fps": fps,
-                        "transition_style": transition_style,
-                    },
                     api_key=settings.ASSEMBLY_API_KEY,
                     provider="assembly_provider",
-                    expected_type="video",
+                    timeout_seconds=None,
                 )
-            except Exception as exc:
-                errors.append(f"assembly_provider: {exc}")
-
-        message = " | ".join(errors) or "no providers configured"
-        raise AIServiceError(f"Assembly failed: {message}")
+            )
+        return await self._try_providers(
+            providers,
+            payload,
+            operation_label="Assembly",
+            expected_type="video",
+            prior_errors=errors,
+        )
 
     async def process_export_stage(
         self,
@@ -299,28 +478,31 @@ class MediaPipelineService:
                     stage=stage,
                     options=opts,
                 )
-            except Exception as exc:
+            except (AIServiceError, OSError, ValueError) as exc:
                 errors.append(f"local_ffmpeg: {exc}")
 
+        payload = {
+            "project_id": project_id,
+            "source_file": source_file,
+            "stage": stage,
+            "options": opts,
+        }
+        providers: list[MediaProviderRequest] = []
         if settings.ASSEMBLY_API_URL:
-            try:
-                return await self._request_media_payload(
+            providers.append(
+                MediaProviderRequest(
                     endpoint=settings.ASSEMBLY_API_URL,
-                    payload={
-                        "project_id": project_id,
-                        "source_file": source_file,
-                        "stage": stage,
-                        "options": opts,
-                    },
                     api_key=settings.ASSEMBLY_API_KEY,
                     provider="assembly_provider",
-                    expected_type="video",
+                    timeout_seconds=None,
                 )
-            except Exception as exc:
-                errors.append(f"assembly_provider: {exc}")
-
-        raise AIServiceError(
-            f"Export stage `{stage}` failed: {' | '.join(errors) or 'no providers configured'}"
+            )
+        return await self._try_providers(
+            providers,
+            payload,
+            operation_label=f"Export stage `{stage}`",
+            expected_type="video",
+            prior_errors=errors,
         )
 
     async def _generate_with_elevenlabs_tts(
@@ -331,10 +513,17 @@ class MediaPipelineService:
         character_id: str,
         emotion: str | None,
         delivery_note: str | None,
+        voice: str | None = None,
     ) -> GeneratedMediaAsset:
-        voice_id = settings.ELEVENLABS_VOICE_ID or settings.AUDIO_TTS_VOICE
+        # PRD #84: Reuse cached voice ID per character for consistent voice
+        # across all dialogue lines for the same character.
+        voice_id = self._character_voice_cache.get(character_id)
         if not voice_id:
-            raise AIServiceError("ELEVENLABS_VOICE_ID or AUDIO_TTS_VOICE must be configured")
+            voice_id = voice or settings.ELEVENLABS_VOICE_ID or settings.AUDIO_TTS_VOICE
+            if not voice_id:
+                raise AIServiceError("ELEVENLABS_VOICE_ID or AUDIO_TTS_VOICE must be configured")
+            # Cache the voice ID for this character so subsequent lines reuse it
+            self._character_voice_cache[character_id] = voice_id
 
         endpoint = settings.ELEVENLABS_TTS_API_URL.format(voice_id=voice_id)
         headers = {
@@ -427,7 +616,7 @@ class MediaPipelineService:
             )
 
             return GeneratedMediaAsset(
-                bytes_data=final_video.read_bytes(),
+                bytes_data=await self._read_file_chunks(final_video),
                 extension="mp4",
                 provider="ffmpeg",
                 metadata={
@@ -475,7 +664,7 @@ class MediaPipelineService:
                 raise AIServiceError(f"Unsupported local export stage: {stage}")
 
             return GeneratedMediaAsset(
-                bytes_data=output.read_bytes(),
+                bytes_data=await self._read_file_chunks(output),
                 extension=output.suffix.lstrip("."),
                 provider="ffmpeg",
                 metadata={"stage": stage, "options": options},
@@ -506,19 +695,27 @@ class MediaPipelineService:
             return
 
         lowered_style = transition_style.lower()
-        if lowered_style in {"dissolve", "fade", "crossfade"}:
+        # For 30+ clips, skip xfade entirely and use the concat demuxer to
+        # avoid building a massive FFmpeg filtergraph string that can hit OS
+        # argument-length limits.
+        _XFIDE_CLIP_LIMIT = 30
+        if (
+            lowered_style in {"dissolve", "fade", "crossfade"}
+            and len(video_paths) < _XFIDE_CLIP_LIMIT
+        ):
             try:
                 await self._assemble_with_xfade(video_paths, output_path, lowered_style)
                 return
-            except Exception:
-                pass
+            except (AIServiceError, OSError) as _xfade_err:
+                logger.debug("xfade assembly failed, falling back to concat: %s", _xfade_err)
+        elif lowered_style in {"dissolve", "fade", "crossfade"}:
+            logger.info(
+                "Too many clips (%d) for xfade, using concat demuxer instead",
+                len(video_paths),
+            )
 
         list_file = output_path.with_suffix(".txt")
-        lines: list[str] = []
-        for path in video_paths:
-            safe_path = str(path).replace("'", "'\\''")
-            lines.append(f"file '{safe_path}'")
-        list_file.write_text("\n".join(lines))
+        await asyncio.to_thread(list_file.write_text, format_concat_demuxer_list(video_paths))
 
         await self._run_command(
             [
@@ -546,7 +743,11 @@ class MediaPipelineService:
         output_path: Path,
         transition_style: str,
     ) -> None:
-        durations = [await self._probe_duration(path) for path in video_paths]
+        # Normalize all input clips to a consistent resolution/fps so xfade
+        # doesn't fail due to mismatched streams from varied Veo 3 outputs.
+        normalized_paths = await self._normalize_clips(video_paths, output_path.parent)
+
+        durations = [await self._probe_duration(path) for path in normalized_paths]
         duration = float(settings.ASSEMBLY_TRANSITION_DURATION)
 
         for clip_duration in durations:
@@ -554,30 +755,25 @@ class MediaPipelineService:
                 raise AIServiceError("Clip duration too short for transition")
 
         command = [settings.ASSEMBLY_FFMPEG_BIN, "-y"]
-        for path in video_paths:
+        for path in normalized_paths:
             command.extend(["-i", str(path)])
 
-        transition_name = "dissolve" if transition_style == "crossfade" else transition_style
-        filters: list[str] = []
-        previous = "[0:v]"
-        elapsed = durations[0]
+        filters = build_xfade_filter_chain(
+            durations=durations,
+            transition_style=transition_style,
+            transition_duration=duration,
+        )
 
-        for index in range(1, len(video_paths)):
-            output = f"v{index}"
-            offset = max(elapsed - duration, 0.0)
-            filters.append(
-                f"{previous}[{index}:v]xfade=transition={transition_name}:"
-                f"duration={duration}:offset={offset}[{output}]"
-            )
-            previous = f"[{output}]"
-            elapsed = elapsed + durations[index] - duration
-
-        filters.append(f"{previous}format=yuv420p[vout]")
+        # Issue 52: write the filtergraph to a temp file and use
+        # -filter_complex_script to avoid OS command-line length limits that
+        # arise with 30+ shots producing a very long filtergraph string.
+        script_path = output_path.with_suffix(".filtergraph")
+        await asyncio.to_thread(script_path.write_text, ";".join(filters), "utf-8")
 
         command.extend(
             [
-                "-filter_complex",
-                ";".join(filters),
+                "-filter_complex_script",
+                str(script_path),
                 "-map",
                 "[vout]",
                 "-an",
@@ -587,7 +783,51 @@ class MediaPipelineService:
             ]
         )
 
-        await self._run_command(command, "xfade assembly")
+        try:
+            await self._run_command(command, "xfade assembly")
+        finally:
+            script_path.unlink(missing_ok=True)
+
+    async def _normalize_clips(
+        self,
+        video_paths: list[Path],
+        work_dir: Path,
+    ) -> list[Path]:
+        """Pre-process clips to a uniform resolution (1920x1080) and 24 fps.
+
+        This is necessary before xfade which requires identical stream
+        parameters across all inputs.  Veo 3 outputs can vary in resolution
+        and frame-rate.
+        """
+        target_w, target_h = 1920, 1080
+        target_fps = 24
+        normalized: list[Path] = []
+        for idx, path in enumerate(video_paths):
+            out_path = work_dir / f"_normalized_{idx:04d}.mp4"
+            await self._run_command(
+                [
+                    settings.ASSEMBLY_FFMPEG_BIN,
+                    "-y",
+                    "-i",
+                    str(path),
+                    "-vf",
+                    (
+                        f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
+                        f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+                    ),
+                    "-r",
+                    str(target_fps),
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-an",
+                    str(out_path),
+                ],
+                f"normalize clip {idx}",
+            )
+            normalized.append(out_path)
+        return normalized
 
     async def _mix_audio_tracks(
         self,
@@ -618,44 +858,16 @@ class MediaPipelineService:
         for path in all_audio:
             command.extend(["-i", str(path)])
 
-        filters: list[str] = []
-        index = 1
-
-        def mix_group(paths: list[Path], label: str) -> str | None:
-            nonlocal index
-            if not paths:
-                return None
-            refs = "".join(f"[{idx}:a]" for idx in range(index, index + len(paths)))
-            index += len(paths)
-            filters.append(f"{refs}amix=inputs={len(paths)}:normalize=0[{label}]")
-            return label
-
-        dialogue_label = mix_group(dialogue_paths, "dlg")
-        music_label = mix_group(music_paths, "mus")
-        sfx_label = mix_group(sfx_paths, "sfx")
-
-        if dialogue_label and music_label:
-            threshold = float(settings.ASSEMBLY_MUSIC_DUCK_THRESHOLD)
-            ratio = float(settings.ASSEMBLY_MUSIC_DUCK_RATIO)
-            filters.append(
-                f"[{music_label}][{dialogue_label}]sidechaincompress=threshold={threshold}:"
-                f"ratio={ratio}:attack=20:release=400[musd]"
+        try:
+            filters, output_label = build_audio_mix_filters(
+                dialogue_count=len(dialogue_paths),
+                music_count=len(music_paths),
+                sfx_count=len(sfx_paths),
+                duck_threshold=float(settings.ASSEMBLY_MUSIC_DUCK_THRESHOLD),
+                duck_ratio=float(settings.ASSEMBLY_MUSIC_DUCK_RATIO),
             )
-            music_label = "musd"
-
-        final_inputs = [
-            f"[{label}]" for label in [dialogue_label, music_label, sfx_label] if label is not None
-        ]
-        if not final_inputs:
-            raise AIServiceError("No valid audio streams available for mix")
-
-        if len(final_inputs) == 1:
-            filters.append(f"{final_inputs[0]}anull[aout]")
-        else:
-            filters.append(
-                f"{''.join(final_inputs)}amix=inputs={len(final_inputs)}:"
-                "normalize=0:dropout_transition=2[aout]"
-            )
+        except ValueError as exc:
+            raise AIServiceError("No valid audio streams available for mix") from exc
 
         command.extend(
             [
@@ -664,7 +876,7 @@ class MediaPipelineService:
                 "-map",
                 "0:v",
                 "-map",
-                "[aout]",
+                output_label,
                 "-c:v",
                 "copy",
                 "-c:a",
@@ -682,13 +894,38 @@ class MediaPipelineService:
         output: Path,
         lut: dict[str, Any],
     ) -> None:
+        # Check for a .cube LUT file path in the lut dictionary
+        lut_file = lut.get("lut_file") or lut.get("cube_lut_path")
+        if lut_file:
+            lut_path = Path(lut_file)
+            if lut_path.is_file() and lut_path.suffix.lower() == ".cube":
+                logger.info("Applying .cube LUT file: %s", lut_path)
+                await self._run_command(
+                    [
+                        settings.ASSEMBLY_FFMPEG_BIN,
+                        "-y",
+                        "-i",
+                        str(source),
+                        "-vf",
+                        f"lut3d={lut_path}",
+                        "-c:v",
+                        "libx264",
+                        "-c:a",
+                        "copy",
+                        str(output),
+                    ],
+                    "color grading (LUT)",
+                )
+                return
+            logger.warning(
+                "LUT file specified but not found or not .cube: %s -- falling back to basic adjustment",
+                lut_file,
+            )
+
+        # Fallback: basic contrast/saturation/temperature adjustment
         contrast = self._map_contrast(lut.get("contrast"))
         saturation = self._map_saturation(lut.get("saturation"))
         temp_r, temp_b = self._map_temperature(lut.get("temperature"))
-
-        filters = [f"eq=contrast={contrast}:saturation={saturation}"]
-        if temp_r != 0.0 or temp_b != 0.0:
-            filters.append(f"colorbalance=rs={temp_r}:bs={temp_b}")
 
         await self._run_command(
             [
@@ -697,7 +934,12 @@ class MediaPipelineService:
                 "-i",
                 str(source),
                 "-vf",
-                ",".join(filters),
+                build_color_grade_filter(
+                    contrast=contrast,
+                    saturation=saturation,
+                    temp_r=temp_r,
+                    temp_b=temp_b,
+                ),
                 "-c:v",
                 "libx264",
                 "-c:a",
@@ -752,60 +994,11 @@ class MediaPipelineService:
             target.replace(output)
 
     def _resolve_export_profile(self, profile_name: str) -> dict[str, str]:
-        profiles: dict[str, dict[str, str]] = {
-            "web_1080p": {
-                "format": "mp4",
-                "fps": "24",
-                "resolution": "1080p",
-                "video_codec": "libx264",
-                "audio_codec": "aac",
-                "video_bitrate": "6M",
-            },
-            "social_vertical": {
-                "format": "mp4",
-                "fps": "30",
-                "resolution": "1080x1920",
-                "video_codec": "libx264",
-                "audio_codec": "aac",
-                "video_bitrate": "8M",
-            },
-            "cinema_4k": {
-                "format": "mp4",
-                "fps": "24",
-                "resolution": "4k",
-                "video_codec": "libx264",
-                "audio_codec": "aac",
-                "video_bitrate": "18M",
-            },
-            "archive_prores": {
-                "format": "mov",
-                "fps": "24",
-                "resolution": "4k",
-                "video_codec": "prores_ks",
-                "audio_codec": "pcm_s16le",
-            },
-        }
-        return profiles.get(profile_name, profiles["web_1080p"])
+        return resolve_export_profile(profile_name)
 
     @staticmethod
     def _resolve_resolution(value: str) -> tuple[int, int]:
-        map_ = {
-            "720p": (1280, 720),
-            "1080p": (1920, 1080),
-            "1440p": (2560, 1440),
-            "4k": (3840, 2160),
-            "1080x1920": (1080, 1920),
-            "1920x1080": (1920, 1080),
-            "3840x2160": (3840, 2160),
-        }
-        lower = value.lower()
-        if lower in map_:
-            return map_[lower]
-        if "x" in lower:
-            width, height = lower.split("x", 1)
-            if width.isdigit() and height.isdigit():
-                return int(width), int(height)
-        return 1920, 1080
+        return resolve_resolution(value)
 
     async def _probe_duration(self, media_path: Path) -> float:
         ffprobe_bin = settings.ASSEMBLY_FFPROBE_BIN
@@ -815,7 +1008,7 @@ class MediaPipelineService:
         process = await asyncio.create_subprocess_exec(
             ffprobe_bin,
             "-v",
-            "error",
+            "quiet",
             "-show_entries",
             "format=duration",
             "-of",
@@ -828,7 +1021,19 @@ class MediaPipelineService:
         if process.returncode != 0:
             raise AIServiceError(f"FFprobe failed: {stderr.decode().strip()[:500]}")
         output = stdout.decode().strip()
-        return float(output)
+        # Guard against multi-line or noisy output -- take the last line that
+        # looks like a number.  ffprobe with -v quiet should produce a single
+        # float, but some builds emit extra blank lines or warnings despite
+        # the quiet flag.
+        for line in reversed(output.splitlines()):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                return float(line)
+            except ValueError:
+                break
+        raise AIServiceError(f"FFprobe returned unparseable duration: {output[:200]!r}")
 
     async def _run_command(self, command: list[str], context: str) -> None:
         process = await asyncio.create_subprocess_exec(
@@ -910,26 +1115,31 @@ class MediaPipelineService:
 
     @staticmethod
     def _map_contrast(value: Any) -> float:
-        if isinstance(value, (int, float)):
-            return float(value)
-        mapping = {"low": 0.9, "medium": 1.0, "high": 1.15}
-        return mapping.get(str(value).lower(), 1.0)
+        return map_contrast(value)
 
     @staticmethod
     def _map_saturation(value: Any) -> float:
-        if isinstance(value, (int, float)):
-            return float(value)
-        mapping = {"low": 0.9, "medium": 1.0, "high": 1.2}
-        return mapping.get(str(value).lower(), 1.0)
+        return map_saturation(value)
 
     @staticmethod
     def _map_temperature(value: Any) -> tuple[float, float]:
-        value_str = str(value).lower()
-        if value_str in {"warm", "hot"}:
-            return 0.04, -0.03
-        if value_str in {"cool", "cold"}:
-            return -0.03, 0.04
-        return 0.0, 0.0
+        return map_temperature(value)
+
+    @staticmethod
+    async def _read_file_chunks(path: Path, chunk_size: int = 1024 * 1024) -> bytes:
+        """Read a file in chunks to avoid loading the entire contents into RAM at once."""
+
+        def _read() -> bytes:
+            buf = bytearray()
+            with open(path, "rb") as f:
+                while True:
+                    chunk = f.read(chunk_size)
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+            return bytes(buf)
+
+        return await asyncio.to_thread(_read)
 
     def _resolve_existing_media_paths(self, paths: list[str]) -> list[Path]:
         resolved: list[Path] = []
@@ -951,14 +1161,6 @@ class MediaPipelineService:
         if storage_candidate.exists():
             return storage_candidate
         return (Path.cwd() / candidate).resolve()
-
-    @staticmethod
-    def _resolve_storage_root() -> Path:
-        root = Path(settings.STORAGE_PATH).expanduser()
-        if not root.is_absolute():
-            root = (Path.cwd() / root).resolve()
-        root.mkdir(parents=True, exist_ok=True)
-        return root
 
 
 def resolve_local_media_path(storage_root: Path, relative_path: str) -> Path:

@@ -1,11 +1,9 @@
-"""Rich-based colorful hierarchical logging for Madnis Media.
+"""Rich-based colorful hierarchical logging for Madnis Media."""
 
-Provides tree-structured logs with color-coded levels and module names
-for easy scanning and understanding of pipeline flow.
-Also supports one session log file per server run.
-"""
-
+import json
 import logging
+import os
+import re
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -38,19 +36,119 @@ MODULE_COLORS = [
 
 _module_color_cache: dict[str, str] = {}
 _BASE_LOG_RECORD_KEYS = set(logging.makeLogRecord({}).__dict__.keys())
-_REQUEST_CONTEXT_KEYS = frozenset({"client_ip", "duration_ms", "method", "path", "request_id", "status_code"})
+_REQUEST_CONTEXT_KEYS = frozenset(
+    {"client_ip", "duration_ms", "method", "path", "request_id", "status_code"}
+)
+_SECRET_FIELD_NAMES = frozenset(
+    {
+        "access_token",
+        "authorization",
+        "auth_header",
+        "cookie",
+        "cookies",
+        "refresh_token",
+        "session",
+        "session_token",
+        "token",
+        "user_id",
+    }
+)
+# Substrings that indicate a field likely contains sensitive data.
+# Used for broader matching when exact field names don't cover custom keys.
+# NOTE: "token" is intentionally omitted here — it's covered by exact matches in
+# _SECRET_FIELD_NAMES above.  Using it as a substring would redact legitimate
+# AI metrics like total_tokens, max_tokens, token_count, and tokens_used.
+_SECRET_SUBSTRINGS = ("secret", "password", "api_key", "credential", "authorization")
+_HIGH_NOISE_FIELDS = frozenset(
+    {
+        "arg1",
+        "arg2",
+        "arg3",
+        "message_history",
+        "model_request_parameters",
+        "run_context",
+        "tool_definition",
+        "tool_definitions",
+        "output_object_definition",
+        "schema",
+        "json_schema",
+        "prompt",
+        "messages",
+        "openai_messages",
+        "tools",
+        "validator",
+        "processor",
+        "processors",
+        "response_length",
+    }
+)
+_MAX_STRING_LENGTH = 160
+_MAX_LIST_ITEMS = 5
+_MAX_INVALID_FIELDS = 5
+_HEX_ADDRESS_RE = re.compile(r"0x[0-9a-fA-F]+")
 
 _session_file_initialized: bool = False
 
+# Library modules suppressed in concise traceback mode.
+# These are internal transport/protocol frames that add noise without
+# helping debug application logic.
+_TRACEBACK_SUPPRESS_MODULES: list[str] = [
+    "httpcore",
+    "httpx",
+    "openai",
+    "pydantic_ai",
+    "anyio",
+    "h11",
+    "hpack",
+    "sniffio",
+    "starlette",
+    "uvicorn",
+]
+
+# Exception class names that represent transient infrastructure problems.
+# These get a compact one-line summary instead of a full traceback because
+# the stack trace adds no diagnostic value (e.g., "proxy not running").
+_TRANSIENT_EXCEPTION_NAMES: frozenset[str] = frozenset(
+    {
+        "ConnectError",
+        "ConnectTimeout",
+        "ReadTimeout",
+        "PoolTimeout",
+        "RemoteProtocolError",
+        "ConnectionError",
+        "TimeoutError",
+        "ConnectionRefusedError",
+        "ConnectionResetError",
+    }
+)
+
+
+def _resolve_traceback_settings() -> dict[str, Any]:
+    """Resolve traceback display settings from config.
+
+    Returns a dict with keys: show_locals, suppress, max_frames.
+    In 'verbose' mode all frames and locals are shown (original behavior).
+    In 'concise' mode (default) library frames are suppressed, locals are
+    hidden, and the frame count is capped.
+    """
+    mode = (settings.LOG_TRACEBACK_MODE or "concise").lower()
+    if mode == "verbose":
+        return {"show_locals": True, "suppress": [], "max_frames": 100}
+    suppress_modules: list = []
+    for mod_name in _TRACEBACK_SUPPRESS_MODULES:
+        try:
+            suppress_modules.append(__import__(mod_name))
+        except ImportError:
+            suppress_modules.append(mod_name)
+    return {
+        "show_locals": settings.LOG_TRACEBACK_SHOW_LOCALS,
+        "suppress": suppress_modules,
+        "max_frames": settings.LOG_TRACEBACK_MAX_FRAMES or 100,
+    }
+
 
 def _filtered_request_context(context_fields: dict[str, Any]) -> dict[str, Any]:
-    if not settings.is_local_logging_simplified:
-        return context_fields
-    return {
-        key: value
-        for key, value in context_fields.items()
-        if key not in _REQUEST_CONTEXT_KEYS
-    }
+    return {key: value for key, value in context_fields.items() if key not in _REQUEST_CONTEXT_KEYS}
 
 
 def _extract_structured_fields(record: logging.LogRecord) -> dict[str, Any]:
@@ -65,7 +163,114 @@ def _extract_structured_fields(record: logging.LogRecord) -> dict[str, Any]:
     }
 
     merged = {**context_fields, **extras}
-    return {key: merged[key] for key in sorted(merged.keys())}
+    sanitized = _sanitize_mapping(merged)
+    return {key: sanitized[key] for key in sorted(sanitized.keys())}
+
+
+def shorten_id(value: str | None, length: int = 8) -> str | None:
+    if not value or not isinstance(value, str):
+        return value
+    if len(value) <= length:
+        return value
+    if not re.fullmatch(r"[0-9a-fA-F-]{16,}", value):
+        return value
+    return value[:length]
+
+
+def summarize_validation_errors(
+    errors: list[dict[str, Any]],
+    *,
+    max_fields: int = _MAX_INVALID_FIELDS,
+) -> dict[str, Any]:
+    invalid_fields: list[str] = []
+    first_error = errors[0] if errors else {}
+    for error in errors[:max_fields]:
+        field = str(error.get("field") or "").strip()
+        if field:
+            invalid_fields.append(field)
+    summary: dict[str, Any] = {"errors": len(errors)}
+    if invalid_fields:
+        summary["invalid_fields"] = invalid_fields
+    if first_error.get("received") is not None:
+        summary["received"] = first_error.get("received")
+    if first_error.get("expected") is not None:
+        summary["expected"] = first_error.get("expected")
+    return summary
+
+
+def _is_secret_field(lowered_name: str) -> bool:
+    if lowered_name in _SECRET_FIELD_NAMES:
+        return True
+    return any(substr in lowered_name for substr in _SECRET_SUBSTRINGS)
+
+
+def _sanitize_mapping(values: dict[str, Any]) -> dict[str, Any]:
+    sanitized: dict[str, Any] = {}
+    for key, value in values.items():
+        lowered = key.lower()
+        if _is_secret_field(lowered):
+            continue
+        if lowered in _HIGH_NOISE_FIELDS:
+            continue
+        compact_value = _compact_value(key, value)
+        if compact_value is None:
+            continue
+        sanitized[key] = compact_value
+    return sanitized
+
+
+def _compact_value(key: str, value: Any) -> Any:
+    lowered = key.lower()
+
+    if isinstance(value, dict):
+        if lowered == "errors":
+            return _summarize_error_collection(value)
+        if settings.is_local_logging_simplified and lowered in {"details", "payload", "context"}:
+            return "{...}"
+        nested = _sanitize_mapping(value)
+        return nested or None
+
+    if isinstance(value, list):
+        if lowered == "errors":
+            return _summarize_error_collection(value)
+        compact_items = [_compact_value(key, item) for item in value[:_MAX_LIST_ITEMS]]
+        compact_items = [item for item in compact_items if item is not None]
+        if not compact_items:
+            return None
+        if len(value) > _MAX_LIST_ITEMS:
+            compact_items.append(f"...+{len(value) - _MAX_LIST_ITEMS}")
+        return compact_items
+
+    if isinstance(value, str):
+        if _is_secret_field(lowered):
+            return None
+        sanitized = _HEX_ADDRESS_RE.sub("<addr>", value)
+        if lowered in {"project_id", "request_id", "run_id"}:
+            return shorten_id(sanitized)
+        if len(sanitized) > _MAX_STRING_LENGTH:
+            return f"{sanitized[: _MAX_STRING_LENGTH - 1]}…"
+        return sanitized
+
+    return value
+
+
+def _summarize_error_collection(value: Any) -> Any:
+    if isinstance(value, list) and value and isinstance(value[0], dict):
+        normalized: list[dict[str, Any]] = []
+        for error in value:
+            normalized.append(
+                {
+                    "field": ".".join(str(part) for part in error.get("loc", []))
+                    if error.get("loc")
+                    else error.get("field"),
+                    "expected": error.get("type"),
+                    "received": error.get("input") if "input" in error else error.get("received"),
+                }
+            )
+        return summarize_validation_errors(normalized)
+    if isinstance(value, dict):
+        return "{...}"
+    return value
 
 
 class RequestContextFilter(logging.Filter):
@@ -113,7 +318,7 @@ class HierarchicalRichHandler(RichHandler):
         kwargs["show_path"] = False  # Don't show file:line
         kwargs["show_level"] = False  # We'll handle level ourselves
         kwargs["rich_tracebacks"] = True
-        kwargs["tracebacks_show_locals"] = True
+        kwargs["tracebacks_show_locals"] = settings.LOG_TRACEBACK_SHOW_LOCALS
         super().__init__(*args, **kwargs)
 
     def emit(self, record: logging.LogRecord) -> None:
@@ -140,12 +345,24 @@ class HierarchicalRichHandler(RichHandler):
             message = self.format(record)
             self._print_hierarchical(message, record)
 
-            # Print exception info if present
-            if record.exc_info:
-                self.console.print_exception(
-                    show_locals=self.tracebacks_show_locals,
-                    suppress=self.tracebacks_suppress,
-                )
+            # Tracebacks are shown in debug sessions only.
+            if record.exc_info and settings.DEBUG:
+                exc_value = record.exc_info[1] if record.exc_info else None
+                exc_type_name = type(exc_value).__name__ if exc_value else ""
+
+                if exc_type_name in _TRANSIENT_EXCEPTION_NAMES:
+                    # Transient infra errors (connection refused, timeouts) get a
+                    # compact one-line summary — the full traceback adds no value.
+                    err_line = Text("           └── ", style="dim white")
+                    err_line.append(f"[{exc_type_name}] {exc_value}", style="dim red")
+                    self.console.print(err_line)
+                else:
+                    tb_settings = _resolve_traceback_settings()
+                    self.console.print_exception(
+                        show_locals=tb_settings["show_locals"],
+                        suppress=tb_settings["suppress"],
+                        max_frames=tb_settings["max_frames"],
+                    )
 
         except Exception:
             self.handleError(record)
@@ -164,23 +381,6 @@ class HierarchicalRichHandler(RichHandler):
         main_line = Text("           └── ", style="dim white")
         main_line.append(main_message, style="bright_white")
         self.console.print(main_line)
-
-        # Print args as context entries if present
-        if record.args and isinstance(record.args, (tuple, list)):
-            for i, arg in enumerate(record.args):
-                if isinstance(arg, dict):
-                    # Dictionary args - show each key-value pair
-                    for key, value in arg.items():
-                        ctx_line = Text("               ├── ", style="dim white")
-                        ctx_line.append(f"{key}: ", style="cyan")
-                        ctx_line.append(str(value), style="white")
-                        self.console.print(ctx_line)
-                elif isinstance(arg, str) and len(record.args) <= 3:
-                    # Simple string args - show as context
-                    ctx_line = Text("               ├── ", style="dim white")
-                    ctx_line.append(f"arg{i + 1}: ", style="dim cyan")
-                    ctx_line.append(arg, style="dim white")
-                    self.console.print(ctx_line)
 
         # Print additional lines from the message
         for line in lines[1:]:
@@ -249,6 +449,36 @@ class FileLogFormatter(logging.Formatter):
 
 def build_session_log_filename(started_at: datetime) -> str:
     return f"{started_at.strftime('%Y%m%d_%H%M%S_%f')}.log"
+
+
+def _resolve_session_log_path(sessions_dir: Path, fallback_time: datetime) -> Path:
+    """Return a session log path, reusing an existing one across uvicorn --reload restarts.
+
+    Uses the process group ID (PGID) to detect whether we're part of the same
+    server invocation.  The PGID stays constant across --reload worker respawns
+    but changes on a fresh ``uvicorn`` invocation from the shell.
+    """
+    marker = sessions_dir / ".current_session"
+    pgrp = os.getpgrp()
+
+    if marker.exists():
+        try:
+            data = json.loads(marker.read_text(encoding="utf-8"))
+            if data.get("pgrp") == pgrp:
+                return sessions_dir / data["log_file"]
+        except Exception:
+            pass  # Corrupt/unreadable marker — fall through to create new session
+
+    filename = build_session_log_filename(fallback_time)
+    try:
+        marker.write_text(
+            json.dumps({"pgrp": pgrp, "log_file": filename}),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass  # Non-fatal — we still return the new filename
+
+    return sessions_dir / filename
 
 
 def should_emit_repository_log(level: int, mode: str | None = None) -> bool:
@@ -324,7 +554,11 @@ def setup_file_logging(
             started_at = session_started_at or datetime.now()
             sessions_dir = Path(log_sessions_dir)
             sessions_dir.mkdir(parents=True, exist_ok=True)
-            session_log_path = sessions_dir / build_session_log_filename(started_at)
+            if session_started_at is not None:
+                # Deterministic path for tests — skip marker file logic
+                session_log_path = sessions_dir / build_session_log_filename(started_at)
+            else:
+                session_log_path = _resolve_session_log_path(sessions_dir, started_at)
 
             session_handler = RotatingFileHandler(
                 filename=session_log_path,

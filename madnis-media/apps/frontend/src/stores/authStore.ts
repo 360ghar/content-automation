@@ -1,8 +1,9 @@
 import { create } from 'zustand'
 import { persist, devtools } from 'zustand/middleware'
-import type { User, Session } from '@/types'
-import { ApiClientError, api } from '@/services/api'
-import { authService } from '@/services/authService'
+import type { User, Session } from '../types/index.ts'
+import { ApiClientError, api } from '../services/api.ts'
+import { authService } from '../services/authService.ts'
+import { supabase } from '../lib/supabase.ts'
 
 interface AuthState {
   user: User | null
@@ -12,6 +13,7 @@ interface AuthState {
   error: string | null
   errorCode: string | null
   pendingVerificationEmail: string | null
+  isRefreshing: boolean
   setUser: (user: User | null) => void
   setSession: (session: Session | null) => void
   setLoading: (loading: boolean) => void
@@ -26,6 +28,7 @@ interface AuthState {
   resendConfirmation: (email: string) => Promise<void>
   updateProfile: (data: Partial<User>) => Promise<void>
   checkSession: () => Promise<void>
+  refreshSession: () => Promise<boolean>
 }
 
 function getErrorState(error: unknown, fallbackMessage: string) {
@@ -60,6 +63,7 @@ export const useAuthStore = create<AuthState>()(
         error: null,
         errorCode: null,
         pendingVerificationEmail: null,
+        isRefreshing: false,
 
         setUser: (user) => set({ user, isAuthenticated: !!user }),
         setSession: (session) => set({ session, isAuthenticated: !!session }),
@@ -72,29 +76,18 @@ export const useAuthStore = create<AuthState>()(
         login: async (email, password) => {
           set({ isLoading: true, error: null, errorCode: null })
           try {
-            const response = await authService.login(email, password) as {
-              access_token: string
-              refresh_token: string
-              expires_in?: number
-              session?: Session
-              user?: User
+            const result = await authService.login(email, password)
+            // Fetch full profile from backend (auto-creates if missing)
+            const user = await api.request<User>('/auth/me', {
+              method: 'GET',
+              headers: { Authorization: `Bearer ${result.access_token}` },
+            })
+            const session: Session = {
+              access_token: result.access_token,
+              refresh_token: result.refresh_token,
+              expires_at: result.expires_at,
+              user,
             }
-            const user =
-              response.user ||
-              (await api.request<User>('/auth/me', {
-                method: 'GET',
-                headers: {
-                  Authorization: `Bearer ${response.access_token}`,
-                },
-              }))
-            const session: Session =
-              response.session || {
-                access_token: response.access_token,
-                refresh_token: response.refresh_token,
-                expires_at:
-                  Math.floor(Date.now() / 1000) + (response.expires_in || 1800),
-                user,
-              }
             set({
               session,
               user,
@@ -113,43 +106,38 @@ export const useAuthStore = create<AuthState>()(
         signup: async (email, password, fullName): Promise<boolean> => {
           set({ isLoading: true, error: null, errorCode: null, pendingVerificationEmail: null })
           try {
-            const response = await authService.signup(email, password, fullName)
+            const result = await authService.signup(email, password, fullName)
 
-            // Check if email confirmation is required
-            if (response.requires_email_confirmation) {
+            if (result.requires_email_confirmation) {
               set({
                 isLoading: false,
                 error: null,
                 errorCode: null,
-                pendingVerificationEmail: response.email || email,
+                pendingVerificationEmail: result.email,
               })
-              return true // Indicates email confirmation is pending
+              return true
             }
 
-            // Auto-login successful
-            const user = response.user ||
-              (await api.request<User>('/auth/me', {
-                method: 'GET',
-                headers: {
-                  Authorization: `Bearer ${response.access_token}`,
-                },
-              }))
-            const session: Session = response.session || {
-              access_token: response.access_token!,
-              refresh_token: response.refresh_token!,
-              expires_at:
-                Math.floor(Date.now() / 1000) + (response.expires_in || 1800),
-              user: user!,
+            // Auto-login: fetch profile (also creates it if new user)
+            const user = await api.request<User>('/auth/me', {
+              method: 'GET',
+              headers: { Authorization: `Bearer ${result.access_token}` },
+            })
+            const session: Session = {
+              access_token: result.access_token!,
+              refresh_token: result.refresh_token!,
+              expires_at: result.expires_at!,
+              user,
             }
             set({
               session,
-              user: user!,
+              user,
               isAuthenticated: true,
               isLoading: false,
               error: null,
               errorCode: null,
             })
-            return false // Indicates immediate login, no confirmation needed
+            return false
           } catch (error) {
             set({ ...getErrorState(error, 'Signup failed'), isLoading: false })
             throw error
@@ -161,7 +149,7 @@ export const useAuthStore = create<AuthState>()(
           try {
             await authService.logout()
           } catch {
-            // Ignore logout errors
+            // Ignore logout errors — user is being logged out regardless
           } finally {
             set({
               user: null,
@@ -171,6 +159,23 @@ export const useAuthStore = create<AuthState>()(
               error: null,
               errorCode: null,
               pendingVerificationEmail: null,
+              isRefreshing: false,
+            })
+            void Promise.all([
+              import('./pipelineStore.ts').then(({ usePipelineStore }) => {
+                usePipelineStore.getState().reset()
+              }),
+              import('./chatStore.ts').then(({ useChatStore }) => {
+                useChatStore.getState().clearMessages()
+              }),
+              import('./projectStore.ts').then(({ useProjectStore }) => {
+                useProjectStore.setState({ projects: [], error: null })
+              }),
+              import('./uiStore.ts').then(({ useUIStore }) => {
+                useUIStore.getState().clearToasts()
+              }),
+            ]).catch(() => {
+              // Ignore cleanup failures in test or partial-runtime environments.
             })
           }
         },
@@ -212,14 +217,9 @@ export const useAuthStore = create<AuthState>()(
         },
 
         checkSession: async () => {
-          const session = get().session
-          if (!session?.access_token) {
-            set({ isAuthenticated: false, user: null })
-            return
-          }
-
-          if (session.expires_at && Date.now() / 1000 > session.expires_at) {
-            set({ session: null, user: null, isAuthenticated: false })
+          const { data: { session } } = await supabase.auth.getSession()
+          if (!session) {
+            set({ isAuthenticated: false, user: null, session: null })
             return
           }
 
@@ -227,11 +227,22 @@ export const useAuthStore = create<AuthState>()(
           try {
             const user = await api.request<User>('/auth/me', {
               method: 'GET',
-              headers: {
-                Authorization: `Bearer ${session.access_token}`,
-              },
+              headers: { Authorization: `Bearer ${session.access_token}` },
             })
-            set({ user, isAuthenticated: true, isLoading: false, error: null, errorCode: null })
+            const storedSession: Session = {
+              access_token: session.access_token,
+              refresh_token: session.refresh_token,
+              expires_at: session.expires_at ?? Math.floor(Date.now() / 1000) + 3600,
+              user,
+            }
+            set({
+              user,
+              session: storedSession,
+              isAuthenticated: true,
+              isLoading: false,
+              error: null,
+              errorCode: null,
+            })
           } catch {
             set({
               session: null,
@@ -243,15 +254,93 @@ export const useAuthStore = create<AuthState>()(
             })
           }
         },
+
+        refreshSession: async (): Promise<boolean> => {
+          set({ isRefreshing: true })
+          try {
+            const { data, error } = await supabase.auth.refreshSession()
+            if (error || !data.session) {
+              set({ session: null, user: null, isAuthenticated: false, isRefreshing: false })
+              return false
+            }
+            const currentUser = get().user
+            if (!currentUser) {
+              set({ session: null, user: null, isAuthenticated: false, isRefreshing: false })
+              return false
+            }
+            const newSession: Session = {
+              access_token: data.session.access_token,
+              refresh_token: data.session.refresh_token,
+              expires_at: data.session.expires_at ?? Math.floor(Date.now() / 1000) + 3600,
+              user: currentUser,
+            }
+            set({ session: newSession, isRefreshing: false })
+            return true
+          } catch {
+            set({ session: null, user: null, isAuthenticated: false, isRefreshing: false })
+            return false
+          }
+        },
       }),
       {
         name: 'auth-storage',
-        partialize: (state) => ({ 
+        partialize: (state) => ({
           session: state.session,
           user: state.user,
+          pendingVerificationEmail: state.pendingVerificationEmail,
         }),
+        onRehydrateStorage: () => (state) => {
+          if (state?.session?.access_token) {
+            // Defer session validation until after rehydration completes
+            // to avoid async state updates racing with Zustand's rehydration.
+            queueMicrotask(() => state.checkSession())
+          }
+        },
       }
     ),
     { name: 'AuthStore' }
   )
 )
+
+// Sync Supabase auth state changes into the Zustand store.
+// This covers automatic token refreshes and sign-out events from other tabs.
+supabase.auth.onAuthStateChange((event, session) => {
+  if (event === 'TOKEN_REFRESHED' && session) {
+    const currentUser = useAuthStore.getState().user
+    if (!currentUser) return
+    useAuthStore.setState({
+      session: {
+        access_token: session.access_token,
+        refresh_token: session.refresh_token,
+        expires_at: session.expires_at ?? Math.floor(Date.now() / 1000) + 3600,
+        user: currentUser,
+      },
+    })
+  } else if (event === 'SIGNED_OUT') {
+    useAuthStore.setState({
+      session: null,
+      user: null,
+      isAuthenticated: false,
+      isRefreshing: false,
+      pendingVerificationEmail: null,
+      error: null,
+      errorCode: null,
+    })
+    void Promise.all([
+      import('./pipelineStore.ts').then(({ usePipelineStore }) => {
+        usePipelineStore.getState().reset()
+      }),
+      import('./chatStore.ts').then(({ useChatStore }) => {
+        useChatStore.getState().clearMessages()
+      }),
+      import('./projectStore.ts').then(({ useProjectStore }) => {
+        useProjectStore.setState({ projects: [], error: null })
+      }),
+      import('./uiStore.ts').then(({ useUIStore }) => {
+        useUIStore.getState().clearToasts()
+      }),
+    ]).catch(() => {
+      // Ignore cleanup failures in test or partial-runtime environments.
+    })
+  }
+})

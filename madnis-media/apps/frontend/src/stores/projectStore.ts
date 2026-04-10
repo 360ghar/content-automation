@@ -2,17 +2,16 @@ import { create } from 'zustand'
 import { devtools } from 'zustand/middleware'
 import type { Project, CreateProjectInput, ProjectStatus } from '@/types'
 import { removeById, upsertById } from '@/lib/listState'
+import { normalizeProject } from '@/lib/projectNormalization'
 import { api } from '@/services'
 
 interface ProjectState {
   projects: Project[]
-  currentProject: Project | null
   isLoading: boolean
   error: string | null
   statusFilter: ProjectStatus | null
   searchQuery: string
   setProjects: (projects: Project[]) => void
-  setCurrentProject: (project: Project | null) => void
   setLoading: (loading: boolean) => void
   setError: (error: string | null) => void
   createProject: (data: CreateProjectInput) => Promise<Project>
@@ -25,47 +24,16 @@ interface ProjectState {
   getFilteredProjects: () => Project[]
 }
 
-function normalizeProject(raw: Record<string, unknown>): Project {
-  const project: Project = {
-    id: String(raw.id || ''),
-    name: String(raw.name || ''),
-    description: (raw.description as string | null) ?? null,
-    status: String(raw.status || 'draft') as Project['status'],
-    created_at: String(raw.created_at || new Date().toISOString()),
-    updated_at: String(raw.updated_at || new Date().toISOString()),
-  }
-
-  if (typeof raw.thumbnail_url === 'string' && raw.thumbnail_url) {
-    project.thumbnail_url = raw.thumbnail_url
-  }
-
-  if (typeof raw.shots_count === 'number') {
-    project.shots_count = raw.shots_count
-  }
-
-  if (typeof raw.assets_count === 'number') {
-    project.assets_count = raw.assets_count
-  }
-
-  if (raw.master_script && typeof raw.master_script === 'object') {
-    project.master_script = raw.master_script as Project['master_script']
-  }
-
-  return project
-}
-
 export const useProjectStore = create<ProjectState>()(
   devtools(
     (set, get) => ({
       projects: [],
-      currentProject: null,
       isLoading: false,
       error: null,
       statusFilter: null,
       searchQuery: '',
 
       setProjects: (projects) => set({ projects }),
-      setCurrentProject: (currentProject) => set({ currentProject }),
       setLoading: (isLoading) => set({ isLoading }),
       setError: (error) => set({ error }),
 
@@ -97,10 +65,6 @@ export const useProjectStore = create<ProjectState>()(
           const project = normalizeProject(rawProject)
           set((state) => ({
             projects: upsertById(state.projects, project),
-            currentProject:
-              state.currentProject?.id === id
-                ? { ...state.currentProject, ...project }
-                : state.currentProject,
             isLoading: false,
           }))
           return project
@@ -119,7 +83,6 @@ export const useProjectStore = create<ProjectState>()(
           await api.delete(`/projects/${id}`)
           set((state) => ({
             projects: removeById(state.projects, id),
-            currentProject: state.currentProject?.id === id ? null : state.currentProject,
             isLoading: false,
           }))
         } catch (error) {
@@ -161,7 +124,6 @@ export const useProjectStore = create<ProjectState>()(
           const rawProject = await api.get<Record<string, unknown>>(`/projects/${id}`)
           const project = normalizeProject(rawProject)
           set((state) => ({
-            currentProject: project,
             projects: upsertById(state.projects, project),
             isLoading: false,
           }))

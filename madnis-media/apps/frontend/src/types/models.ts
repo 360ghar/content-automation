@@ -1,9 +1,11 @@
 import type {
   ProjectStatus,
+  ProjectConfig,
   PipelineStatus,
   PipelinePhase,
   AssetType,
   ChatRole,
+  GenerationStatus,
 } from '@madnis-media/shared'
 
 export interface User {
@@ -50,6 +52,8 @@ export interface MasterScript {
   shots?: unknown[]
 }
 
+export type { GenerationStatus }
+
 export interface CharacterDefinition {
   characterId: string
   name: string
@@ -71,6 +75,7 @@ export interface CharacterDefinition {
 
 export interface Project {
   id: string
+  owner_id?: string
   name: string
   description: string | null
   status: ProjectStatus
@@ -80,6 +85,7 @@ export interface Project {
   shots_count?: number
   assets_count?: number
   master_script?: MasterScript
+  config?: ProjectConfig
 }
 
 export interface CreateProjectInput {
@@ -92,6 +98,8 @@ export interface CreateProjectInput {
   target_duration?: number | null
   target_stage?: string
   skip_audio?: boolean
+  qc_required?: boolean
+  require_approval?: boolean
 }
 
 export interface UpdateProjectInput {
@@ -115,6 +123,7 @@ export interface Message {
   content: string
   created_at: string
   isStreaming?: boolean
+  metadata?: Record<string, unknown>
 }
 
 export interface ChatMessage {
@@ -123,26 +132,41 @@ export interface ChatMessage {
   role: ChatRole
   content: string
   created_at: string
+  metadata?: Record<string, unknown>
 }
 
 export interface Shot {
   id: string
-  sequence: number
-  description: string
-  duration: number
-  assets: string[]
-  status: 'pending' | 'generating' | 'complete' | 'completed' | 'failed'
+  shot_id?: string
+  shot_type?: string
+  order_index?: number
+  action_description?: string
+  duration_seconds?: number
+  camera_movement?: string
+  location_id?: string
+  characters_present?: unknown[]
+  status: GenerationStatus
   thumbnail_url?: string
   video_url?: string
+  frame_generation_prompt?: string
+  shot_prompt?: string
+  metadata?: Record<string, unknown>
   created_at?: string
   updated_at?: string
+  // Legacy aliases for backward compatibility
+  /** @deprecated Use order_index */ sequence?: number
+  /** @deprecated Use action_description */ description?: string
+  /** @deprecated Use duration_seconds */ duration?: number
+  assets?: string[]
 }
 
 export interface Asset {
   id: string
   type: AssetType
-  url: string
+  url?: string
+  file_url?: string | null
   thumbnail_url?: string
+  status?: GenerationStatus
   metadata: Record<string, unknown>
   created_at: string
   project_id?: string
@@ -159,7 +183,7 @@ export interface ActivityEntry {
 // Shot progress tracking
 export interface ShotProgress {
   id: string
-  status: 'pending' | 'generating' | 'qc' | 'complete' | 'failed'
+  status: GenerationStatus | 'qc'
   frameUrl?: string
   videoUrl?: string
   qcScore?: number

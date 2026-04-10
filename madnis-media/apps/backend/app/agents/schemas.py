@@ -52,9 +52,7 @@ class IdeaDocument(BaseModel):
 class ClarificationQuestion(BaseModel):
     """A clarifying question to ask the user to improve understanding of their creative idea."""
 
-    question: str = Field(
-        description="The specific question to ask the user about their idea"
-    )
+    question: str = Field(description="The specific question to ask the user about their idea")
     dimension: str = Field(
         description=(
             "Which storytelling dimension this question targets. Must be exactly one of: "
@@ -81,20 +79,22 @@ class CharacterSummary(BaseModel):
 
     character_id: str = Field(
         default="",
-        description="Unique identifier for this character. Auto-generated from name if not provided."
+        description="Unique identifier for this character. Auto-generated from name if not provided.",
     )
     name: str = Field(description="Character's name")
     role: str = Field(
         description="Character's narrative role: 'protagonist', 'antagonist', 'supporting', 'mentor', 'comic_relief', etc."
     )
-    description: str = Field(description="1-2 sentence description of the character's appearance, personality, and motivation")
+    description: str = Field(
+        description="1-2 sentence description of the character's appearance, personality, and motivation"
+    )
 
-    @model_validator(mode='after')
+    @model_validator(mode="after")
     def generate_character_id_if_empty(self) -> Self:
         """Auto-generate character_id from name if not provided."""
         if not self.character_id and self.name:
             # Generate slug from name: lowercase, replace non-alphanumeric with underscore
-            self.character_id = re.sub(r'[^a-z0-9]+', '_', self.name.lower()).strip('_')
+            self.character_id = re.sub(r"[^a-z0-9]+", "_", self.name.lower()).strip("_")
         return self
 
 
@@ -123,8 +123,8 @@ class CreativeBrief(BaseModel):
     target_duration: int = Field(
         default=60,
         ge=15,
-        le=300,
-        description="Target video duration in seconds (range: 15-300, typical: 30-90)",
+        le=600,
+        description="Target video duration in seconds (range: 15-600, typical: 30-90)",
     )
     technical_specs: dict[str, Any] = Field(
         default_factory=dict,

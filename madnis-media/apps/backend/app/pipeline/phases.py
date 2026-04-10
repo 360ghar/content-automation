@@ -4,10 +4,11 @@ import asyncio
 import json
 import logging
 from abc import ABC, abstractmethod
+from collections import defaultdict
 from datetime import UTC, datetime
 from enum import Enum, IntEnum
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, TypeAlias
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -20,8 +21,10 @@ from app.agents import (
     ScriptGenerationState,
 )
 from app.agents.schemas import IdeaDocument
+from app.agents.script import StructuredOutputValidationError
 from app.core.config import settings
 from app.core.exceptions import AIServiceError
+from app.db import get_supabase
 from app.models import (
     AssetType,
     MasterScript,
@@ -29,8 +32,16 @@ from app.models import (
 )
 from app.services.image_generation_service import ImageGenerationService
 from app.services.media_pipeline_service import MediaPipelineService
+from app.utils.artifact_streaming import (
+    SnapshotArtifactStreamHandler,
+)
+from app.utils.artifact_streaming import (
+    make_snapshot_artifact_stream_handler as build_snapshot_artifact_stream_handler,
+)
+from app.utils.storage import resolve_storage_root
 from app.utils.websocket import (
     emit_artifact_complete,
+    emit_artifact_delta,
     emit_artifact_upsert,
     emit_phase_item_progress,
     emit_processing_log,
@@ -51,6 +62,28 @@ class Phase(IntEnum):
     ASSEMBLY_EXPORT = 7
 
 
+# Weights reflecting typical wall-clock duration of each phase.
+# Used for more accurate overall progress reporting.
+PHASE_WEIGHTS: dict[Phase, float] = {
+    Phase.IDEATION: 5,
+    Phase.SCRIPT_GENERATION: 10,
+    Phase.ASSET_GENERATION: 15,
+    Phase.SHOT_PROMPT_BUILDING: 5,
+    Phase.FRAME_GENERATION: 25,
+    Phase.VIDEO_GENERATION: 25,
+    Phase.AUDIO_PRODUCTION: 10,
+    Phase.ASSEMBLY_EXPORT: 5,
+}
+_TOTAL_WEIGHT = sum(PHASE_WEIGHTS.values())
+
+
+def weighted_overall_progress(completed_phase: Phase, phase_progress: float = 0.0) -> float:
+    """Calculate overall progress using phase weights instead of equal distribution."""
+    completed_weight = sum(PHASE_WEIGHTS[p] for p in Phase if p.value < completed_phase.value)
+    current_weight = PHASE_WEIGHTS.get(completed_phase, 0) * min(phase_progress, 1.0)
+    return min((completed_weight + current_weight) / _TOTAL_WEIGHT, 1.0)
+
+
 class PipelineStage(str, Enum):
     """User-facing pipeline stages that group internal phases."""
 
@@ -62,33 +95,79 @@ class PipelineStage(str, Enum):
     ASSEMBLY = "assembly"  # Final assembly/export
 
 
-# Maps each stage to its internal phases
-STAGE_PHASES: dict[PipelineStage, list[Phase]] = {
-    PipelineStage.SCRIPTS: [Phase.IDEATION, Phase.SCRIPT_GENERATION],
-    PipelineStage.PROMPTS: [Phase.SHOT_PROMPT_BUILDING],
-    PipelineStage.IMAGES: [Phase.ASSET_GENERATION, Phase.FRAME_GENERATION],
-    PipelineStage.VIDEOS: [Phase.VIDEO_GENERATION],
-    PipelineStage.AUDIO: [Phase.AUDIO_PRODUCTION],
-    PipelineStage.ASSEMBLY: [Phase.ASSEMBLY_EXPORT],
-}
+PHASE_STAGE_CATALOG: tuple[tuple[Phase, PipelineStage], ...] = (
+    (Phase.IDEATION, PipelineStage.SCRIPTS),
+    (Phase.SCRIPT_GENERATION, PipelineStage.SCRIPTS),
+    (Phase.ASSET_GENERATION, PipelineStage.IMAGES),
+    (Phase.SHOT_PROMPT_BUILDING, PipelineStage.PROMPTS),
+    (Phase.FRAME_GENERATION, PipelineStage.IMAGES),
+    (Phase.VIDEO_GENERATION, PipelineStage.VIDEOS),
+    (Phase.AUDIO_PRODUCTION, PipelineStage.AUDIO),
+    (Phase.ASSEMBLY_EXPORT, PipelineStage.ASSEMBLY),
+)
 
-# Ordered list for comparison
-STAGE_ORDER: list[PipelineStage] = [
-    PipelineStage.SCRIPTS,
-    PipelineStage.PROMPTS,
-    PipelineStage.IMAGES,
-    PipelineStage.VIDEOS,
-    PipelineStage.AUDIO,
-    PipelineStage.ASSEMBLY,
-]
+
+def _build_phase_stage_mapping() -> tuple[
+    dict[Phase, PipelineStage], dict[PipelineStage, list[Phase]]
+]:
+    phase_to_stage: dict[Phase, PipelineStage] = {}
+    stage_phases: defaultdict[PipelineStage, list[Phase]] = defaultdict(list)
+
+    for phase, stage in PHASE_STAGE_CATALOG:
+        if phase in phase_to_stage:
+            raise RuntimeError(f"Duplicate phase mapping detected for {phase.name}")
+        phase_to_stage[phase] = stage
+        stage_phases[stage].append(phase)
+
+    missing_phases = set(Phase) - set(phase_to_stage)
+    if missing_phases:
+        missing_names = ", ".join(sorted(phase.name for phase in missing_phases))
+        raise RuntimeError(f"Unmapped phases in PHASE_STAGE_CATALOG: {missing_names}")
+
+    # Keep every declared stage present, even if currently empty.
+    ordered_stage_phases = {stage: stage_phases.get(stage, []) for stage in PipelineStage}
+    return phase_to_stage, ordered_stage_phases
+
+
+PHASE_TO_STAGE, STAGE_PHASES = _build_phase_stage_mapping()
+
+# Validate stage ordering against declared enum order once at import.
+STAGE_ORDER: list[PipelineStage] = list(PipelineStage)
+if set(STAGE_ORDER) != set(PipelineStage):
+    raise RuntimeError("STAGE_ORDER must contain each PipelineStage exactly once.")
+
+if set(STAGE_PHASES) != set(PipelineStage):
+    raise RuntimeError("STAGE_PHASES must contain every PipelineStage key.")
+
+if sum(len(phases) for phases in STAGE_PHASES.values()) != len(Phase):
+    raise RuntimeError("STAGE_PHASES must include each Phase exactly once.")
+
+# Ensure no duplicated phase entries across stage buckets.
+_flattened_phases = [phase for phases in STAGE_PHASES.values() for phase in phases]
+if len(_flattened_phases) != len(set(_flattened_phases)):
+    raise RuntimeError("STAGE_PHASES contains duplicate phase entries.")
+
+if set(_flattened_phases) != set(Phase):
+    missing = set(Phase) - set(_flattened_phases)
+    missing_names = ", ".join(sorted(phase.name for phase in missing))
+    raise RuntimeError(f"STAGE_PHASES missing phases: {missing_names}")
+
+# Keep phase order deterministic by matching enum order for each stage bucket.
+for stage, stage_phase_list in STAGE_PHASES.items():
+    STAGE_PHASES[stage] = sorted(stage_phase_list, key=lambda phase: phase.value)
 
 
 def get_stage_for_phase(phase: Phase) -> PipelineStage:
     """Return the user-facing stage that contains the given internal phase."""
-    for stage, phases in STAGE_PHASES.items():
-        if phase in phases:
-            return stage
-    return PipelineStage.ASSEMBLY  # fallback
+    try:
+        normalized_phase = phase if isinstance(phase, Phase) else Phase(phase)
+    except ValueError as exc:
+        raise ValueError(f"Unmapped phase: {phase!r}") from exc
+
+    try:
+        return PHASE_TO_STAGE[normalized_phase]
+    except KeyError as exc:
+        raise ValueError(f"Unmapped phase: {normalized_phase!r}") from exc
 
 
 def stage_index(stage: PipelineStage) -> int:
@@ -101,6 +180,11 @@ class PhaseResult(BaseModel):
     phase: Phase
     data: Optional[dict[str, Any]] = None
     error: Optional[str] = None
+    error_message: Optional[str] = None
+    error_code: str | None = None
+    error_type: str | None = None
+    failed_stage: str | None = None
+    retriable: bool = False
     checkpoint_required: bool = False
     next_phase: Optional[Phase] = None
 
@@ -114,14 +198,22 @@ class PipelineScope(BaseModel):
     resolution: str = "1080p"
     frame_rate: int = 24
     target_duration: Optional[float] = None  # seconds
+    qc_required: bool = False
+    require_approval: bool = False
 
 
 class PipelineStatus(BaseModel):
+    run_id: str | None = None
     current_phase: Phase = Phase.IDEATION
     phase_progress: float = 0.0
     overall_progress: float = 0.0
     status: str = "pending"
     error: Optional[str] = None
+    error_message: Optional[str] = None
+    error_code: str | None = None
+    error_type: str | None = None
+    failed_stage: str | None = None
+    retriable: bool = False
     checkpoint_data: dict[str, Any] = Field(default_factory=dict)
     retry_count: int = 0
     retry_history: list[dict[str, Any]] = Field(default_factory=list)
@@ -130,6 +222,13 @@ class PipelineStatus(BaseModel):
     last_time_estimate_seconds: int = 0
     started_at: Optional[str] = None
     completed_at: Optional[str] = None
+    status_revision: int = 0
+    last_persisted_at: str | None = None
+    persistence_mode: str = "unknown"
+    degraded_reasons: list[str] = Field(default_factory=list)
+    last_error_code: str | None = None
+    last_error_stage: str | None = None
+    status_hash: str | None = None
     # Stage-gate execution fields
     scope: PipelineScope = Field(default_factory=PipelineScope)
     current_stage: PipelineStage = PipelineStage.SCRIPTS
@@ -138,12 +237,22 @@ class PipelineStatus(BaseModel):
     node_progress: dict[str, float] = Field(default_factory=dict)
 
 
-def _storage_root() -> Path:
-    root = Path(settings.STORAGE_PATH).expanduser()
-    if not root.is_absolute():
-        root = (Path.cwd() / root).resolve()
-    root.mkdir(parents=True, exist_ok=True)
-    return root
+class PhaseExecutionError(RuntimeError):
+    def __init__(
+        self,
+        *,
+        error_code: str,
+        error_message: str,
+        failed_stage: str,
+        retriable: bool = True,
+        error_type: str | None = None,
+    ) -> None:
+        self.error_code = error_code
+        self.error_message = error_message
+        self.failed_stage = failed_stage
+        self.retriable = retriable
+        self.error_type = error_type or self.__class__.__name__
+        super().__init__(error_message)
 
 
 def _sanitize_component(value: str, fallback: str) -> str:
@@ -154,21 +263,126 @@ def _sanitize_component(value: str, fallback: str) -> str:
     return normalized[:80]
 
 
-def _write_binary_artifact(
+async def _write_binary_artifact(
     project_id: str,
     folder: str,
     filename: str,
     payload: bytes,
 ) -> tuple[str, int]:
-    root = _storage_root()
+    root = resolve_storage_root()
     target_dir = root / "projects" / project_id / folder
     target_dir.mkdir(parents=True, exist_ok=True)
 
     safe_name = _sanitize_component(filename, "artifact")
     target_file = target_dir / safe_name
-    target_file.write_bytes(payload)
+    await asyncio.to_thread(target_file.write_bytes, payload)
 
     return target_file.relative_to(root).as_posix(), len(payload)
+
+
+async def _delete_generated_artifact(url: Any, storage_path: Any) -> None:
+    resolved_storage_path = str(storage_path or "").strip()
+    resolved_url = str(url or "").strip()
+
+    if not resolved_storage_path and not resolved_url:
+        return
+
+    # Supabase assets store a signed/public URL plus a bucket-relative storage path.
+    if resolved_url.startswith("http://") or resolved_url.startswith("https://"):
+        if resolved_storage_path:
+            try:
+                await get_supabase().delete_file(
+                    settings.SUPABASE_STORAGE_BUCKET,
+                    resolved_storage_path,
+                )
+            except Exception:
+                logger.warning(
+                    "Failed to delete rejected Supabase artifact",
+                    extra={"storage_path": resolved_storage_path},
+                )
+        return
+
+    candidate = resolved_storage_path or resolved_url
+    if not candidate:
+        return
+
+    root = resolve_storage_root()
+    target = Path(candidate)
+    if not target.is_absolute():
+        target = root / candidate.lstrip("/")
+
+    try:
+        await asyncio.to_thread(target.unlink, True)
+    except FileNotFoundError:
+        return
+    except Exception:
+        logger.warning(
+            "Failed to delete rejected local artifact",
+            extra={"path": str(target)},
+        )
+
+
+_GenerateFn: TypeAlias = Any  # async callable(qc_feedback: str | None) -> dict[str, Any] | None
+_EvaluateFn: TypeAlias = Any  # async callable(result: dict[str, Any]) -> dict[str, Any]
+_DeleteFn: TypeAlias = Any  # async callable(url: Any, storage_path: Any) -> None
+_FeedbackBuilder: TypeAlias = Any  # callable(qc_result: dict[str, Any]) -> str | None
+
+
+async def _run_qc_retry_loop(
+    *,
+    generate_fn: _GenerateFn,
+    evaluate_fn: _EvaluateFn,
+    asset_label: str,
+    delete_fn: _DeleteFn = _delete_generated_artifact,
+    max_retries: int,
+    feedback_builder: _FeedbackBuilder | None = None,
+) -> dict[str, Any]:
+    """Execute a QC retry loop: generate, evaluate, delete on failure, retry with feedback.
+
+    Parameters:
+        generate_fn: async callable(qc_feedback: str | None) -> dict[str, Any] | None
+        evaluate_fn: async callable(result: dict[str, Any]) -> dict with keys
+                     passed, score, issues, suggestions
+        asset_label: human-readable label for error messages (e.g. "shot abc", "style_frame_1")
+        delete_fn: async callable(url, storage_path) -> None
+        max_retries: number of QC retry attempts
+        feedback_builder: optional callable(qc_result) -> str | None to build feedback string.
+                          Defaults to joining first 2 suggestions or issues.
+    """
+
+    def _default_feedback(qc_result: dict[str, Any]) -> str | None:
+        parts = qc_result.get("suggestions", [])[:2] or qc_result.get("issues", [])[:2]
+        return "; ".join(parts) or None
+
+    builder = feedback_builder or _default_feedback
+    feedback: str | None = None
+    last_result: dict[str, Any] | None = None
+
+    for _attempt in range(1, max_retries + 1):
+        candidate = await generate_fn(feedback)
+        if not candidate:
+            continue
+
+        qc = await evaluate_fn(candidate)
+        metadata = dict(candidate.get("metadata") or {})
+        metadata["qc_enabled"] = True
+        metadata["qc_score"] = qc["score"]
+        metadata["qc_issues"] = qc["issues"]
+        metadata["qc_suggestions"] = qc["suggestions"]
+        metadata["qc_passed"] = qc["passed"]
+        candidate["metadata"] = metadata
+        last_result = candidate
+
+        if qc["passed"]:
+            return candidate
+
+        await delete_fn(candidate.get("url"), candidate.get("storage_path"))
+        feedback = builder(qc)
+
+    if last_result:
+        score = (last_result.get("metadata") or {}).get("qc_score")
+        raise AIServiceError(f"QC threshold not met for {asset_label} (score: {score})")
+    raise AIServiceError(f"Asset generation failed for {asset_label}")
 
 
 def _build_mp4_payload(label: str, duration_seconds: float, metadata: dict[str, Any]) -> bytes:
@@ -205,27 +419,20 @@ def _clip_text(value: Any, limit: int = 320) -> str | None:
     return f"{text[: limit - 1].rstrip()}…"
 
 
-async def _emit_artifact_preview_update(
+def _make_artifact_stream_handler(
+    *,
     project_id: str,
     artifact_id: str,
     phase: str,
     title: str,
-    preview: str,
-) -> None:
-    if not preview:
-        return
-
-    await emit_artifact_upsert(
-        project_id,
-        {
-            "id": artifact_id,
-            "phase": phase,
-            "title": title,
-            "status": "generating",
-            "artifact_kind": "text",
-            "preview_text": _clip_text(preview),
-            "full_text": preview,
-        },
+) -> SnapshotArtifactStreamHandler:
+    return build_snapshot_artifact_stream_handler(
+        project_id=project_id,
+        artifact_id=artifact_id,
+        phase=phase,
+        title=title,
+        emit_artifact_delta=emit_artifact_delta,
+        emit_artifact_upsert=emit_artifact_upsert,
     )
 
 
@@ -249,14 +456,19 @@ class Phase0_Ideation(PhaseHandler):  # noqa: N801
         self.max_iterations = 5
 
     async def execute(self, project_id: UUID, context: dict[str, Any]) -> PhaseResult:
-        logger.info("Phase0_Ideation: Starting ideation phase", extra={"project_id": str(project_id)})
+        logger.info(
+            "Phase0_Ideation: Starting ideation phase", extra={"project_id": str(project_id)}
+        )
         try:
             project_id_str = str(project_id)
             idea = context.get("initial_idea", "")
             conversation_history = context.get("conversation_history", [])
 
             if not idea and not conversation_history:
-                logger.error("Phase0_Ideation: No initial idea provided", extra={"project_id": str(project_id)})
+                logger.error(
+                    "Phase0_Ideation: No initial idea provided",
+                    extra={"project_id": str(project_id)},
+                )
                 return PhaseResult(
                     success=False,
                     phase=Phase.IDEATION,
@@ -266,7 +478,9 @@ class Phase0_Ideation(PhaseHandler):  # noqa: N801
 
             idea_doc_data = context.get("idea_document")
             if not idea_doc_data:
-                logger.debug("Phase0_Ideation: Analyzing new idea", extra={"project_id": str(project_id)})
+                logger.debug(
+                    "Phase0_Ideation: Analyzing new idea", extra={"project_id": str(project_id)}
+                )
                 await emit_phase_item_progress(
                     project_id=project_id_str,
                     phase="ideation",
@@ -281,28 +495,34 @@ class Phase0_Ideation(PhaseHandler):  # noqa: N801
                 )
                 # Stream idea analysis via artifact events
                 analysis_artifact_id = f"artifact:ideation:analysis:{project_id_str[:8]}"
-                await emit_artifact_upsert(project_id_str, {
-                    "id": analysis_artifact_id,
-                    "phase": "ideation",
-                    "title": "Analyzing your idea...",
-                    "status": "generating",
-                    "artifact_kind": "text",
-                })
+                await emit_artifact_upsert(
+                    project_id_str,
+                    {
+                        "id": analysis_artifact_id,
+                        "phase": "ideation",
+                        "title": "Analyzing your idea...",
+                        "status": "generating",
+                        "artifact_kind": "text",
+                    },
+                )
 
-                async def _analysis_stream_handler(chunk: str) -> None:
-                    await _emit_artifact_preview_update(
-                        project_id_str,
-                        analysis_artifact_id,
-                        "ideation",
-                        "Analyzing your idea...",
-                        chunk,
-                    )
-
-                idea_doc = await self.agent.analyze_idea(idea, stream_handler=_analysis_stream_handler)
-                await emit_artifact_complete(project_id_str, analysis_artifact_id, {
-                    "title": "Idea Analysis",
-                    "status": "complete",
-                })
+                idea_doc = await self.agent.analyze_idea(
+                    idea,
+                    stream_handler=_make_artifact_stream_handler(
+                        project_id=project_id_str,
+                        artifact_id=analysis_artifact_id,
+                        phase="ideation",
+                        title="Analyzing your idea...",
+                    ),
+                )
+                await emit_artifact_complete(
+                    project_id_str,
+                    analysis_artifact_id,
+                    {
+                        "title": "Idea Analysis",
+                        "status": "complete",
+                    },
+                )
                 await emit_phase_item_progress(
                     project_id=project_id_str,
                     phase="ideation",
@@ -313,9 +533,7 @@ class Phase0_Ideation(PhaseHandler):  # noqa: N801
                     total_items=3,
                     status="complete",
                     prompt_text=_clip_text(idea),
-                    stream_text=_clip_text(
-                        idea_doc.creative_summary or idea_doc.raw_idea
-                    ),
+                    stream_text=_clip_text(idea_doc.creative_summary or idea_doc.raw_idea),
                     metadata={"confidence": idea_doc.total_confidence},
                 )
             elif isinstance(idea_doc_data, dict):
@@ -326,14 +544,20 @@ class Phase0_Ideation(PhaseHandler):  # noqa: N801
             for iteration in range(self.max_iterations):
                 logger.debug(
                     f"Phase0_Ideation: Checking confidence (iteration {iteration + 1})",
-                    extra={"project_id": str(project_id), "total_confidence": idea_doc.total_confidence},
+                    extra={
+                        "project_id": str(project_id),
+                        "total_confidence": idea_doc.total_confidence,
+                    },
                 )
                 passed, gaps = await self.agent.check_confidence(idea_doc)
 
                 if passed:
                     logger.info(
                         "Phase0_Ideation: Confidence threshold passed, generating brief",
-                        extra={"project_id": str(project_id), "total_confidence": idea_doc.total_confidence},
+                        extra={
+                            "project_id": str(project_id),
+                            "total_confidence": idea_doc.total_confidence,
+                        },
                     )
                     await emit_phase_item_progress(
                         project_id=project_id_str,
@@ -344,40 +568,40 @@ class Phase0_Ideation(PhaseHandler):  # noqa: N801
                         current_item=2,
                         total_items=3,
                         status="generating",
-                        prompt_text=_clip_text(
-                            idea_doc.creative_summary or idea_doc.raw_idea
-                        ),
-                        stream_text=_clip_text(
-                            idea_doc.creative_summary or idea_doc.raw_idea
-                        ),
+                        prompt_text=_clip_text(idea_doc.creative_summary or idea_doc.raw_idea),
+                        stream_text=_clip_text(idea_doc.creative_summary or idea_doc.raw_idea),
                         metadata={"confidence": idea_doc.total_confidence},
                     )
                     # Stream creative brief via artifact events
                     brief_artifact_id = f"artifact:ideation:brief:{project_id_str[:8]}"
-                    await emit_artifact_upsert(project_id_str, {
-                        "id": brief_artifact_id,
-                        "phase": "ideation",
-                        "title": "Drafting creative brief...",
-                        "status": "generating",
-                        "artifact_kind": "text",
-                    })
-
-                    async def _brief_stream_handler(chunk: str) -> None:
-                        await _emit_artifact_preview_update(
-                            project_id_str,
-                            brief_artifact_id,
-                            "ideation",
-                            "Drafting creative brief...",
-                            chunk,
-                        )
+                    await emit_artifact_upsert(
+                        project_id_str,
+                        {
+                            "id": brief_artifact_id,
+                            "phase": "ideation",
+                            "title": "Drafting creative brief...",
+                            "status": "generating",
+                            "artifact_kind": "text",
+                        },
+                    )
 
                     brief: CreativeBrief = await self.agent.generate_creative_brief(
-                        idea_doc, stream_handler=_brief_stream_handler,
+                        idea_doc,
+                        stream_handler=_make_artifact_stream_handler(
+                            project_id=project_id_str,
+                            artifact_id=brief_artifact_id,
+                            phase="ideation",
+                            title="Drafting creative brief...",
+                        ),
                     )
-                    await emit_artifact_complete(project_id_str, brief_artifact_id, {
-                        "title": "Creative Brief",
-                        "status": "complete",
-                    })
+                    await emit_artifact_complete(
+                        project_id_str,
+                        brief_artifact_id,
+                        {
+                            "title": "Creative Brief",
+                            "status": "complete",
+                        },
+                    )
                     await emit_phase_item_progress(
                         project_id=project_id_str,
                         phase="ideation",
@@ -387,9 +611,7 @@ class Phase0_Ideation(PhaseHandler):  # noqa: N801
                         current_item=3,
                         total_items=3,
                         status="complete",
-                        prompt_text=_clip_text(
-                            idea_doc.creative_summary or idea_doc.raw_idea
-                        ),
+                        prompt_text=_clip_text(idea_doc.creative_summary or idea_doc.raw_idea),
                         stream_text=_clip_text(brief.logline or brief.title),
                         metadata={"title": brief.title},
                     )
@@ -415,30 +637,35 @@ class Phase0_Ideation(PhaseHandler):  # noqa: N801
                 )
                 # Stream questions generation via artifact events
                 questions_artifact_id = f"artifact:ideation:questions:{project_id_str[:8]}"
-                await emit_artifact_upsert(project_id_str, {
-                    "id": questions_artifact_id,
-                    "phase": "ideation",
-                    "title": "Generating clarification questions...",
-                    "status": "generating",
-                    "artifact_kind": "text",
-                })
-
-                async def _questions_stream_handler(chunk: str) -> None:
-                    await _emit_artifact_preview_update(
-                        project_id_str,
-                        questions_artifact_id,
-                        "ideation",
-                        "Generating clarification questions...",
-                        chunk,
-                    )
+                await emit_artifact_upsert(
+                    project_id_str,
+                    {
+                        "id": questions_artifact_id,
+                        "phase": "ideation",
+                        "title": "Generating clarification questions...",
+                        "status": "generating",
+                        "artifact_kind": "text",
+                    },
+                )
 
                 questions = await self.agent.generate_questions(
-                    idea_doc, max_questions=5, stream_handler=_questions_stream_handler,
+                    idea_doc,
+                    max_questions=5,
+                    stream_handler=_make_artifact_stream_handler(
+                        project_id=project_id_str,
+                        artifact_id=questions_artifact_id,
+                        phase="ideation",
+                        title="Generating clarification questions...",
+                    ),
                 )
-                await emit_artifact_complete(project_id_str, questions_artifact_id, {
-                    "title": "Clarification Questions",
-                    "status": "complete",
-                })
+                await emit_artifact_complete(
+                    project_id_str,
+                    questions_artifact_id,
+                    {
+                        "title": "Clarification Questions",
+                        "status": "complete",
+                    },
+                )
                 await emit_phase_item_progress(
                     project_id=project_id_str,
                     phase="ideation",
@@ -524,15 +751,25 @@ class Phase0_Ideation(PhaseHandler):  # noqa: N801
 class Phase1_ScriptGeneration(PhaseHandler):  # noqa: N801
     def __init__(self):
         self.agent = ScriptAgent()
-        self.state = ScriptGenerationState(project_id=UUID("00000000-0000-0000-0000-000000000000"))
+
+    @staticmethod
+    def _validation_error_score(errors: list[str]) -> tuple[int, int]:
+        duration_errors = sum(1 for error in errors if "duration" in error.lower())
+        return (len(errors), duration_errors)
 
     async def execute(self, project_id: UUID, context: dict[str, Any]) -> PhaseResult:
-        logger.info("Phase1_ScriptGeneration: Starting script generation phase", extra={"project_id": str(project_id)})
+        logger.info(
+            "Phase1_ScriptGeneration: Starting script generation phase",
+            extra={"project_id": str(project_id)},
+        )
         try:
             project_id_str = str(project_id)
             brief_data = context.get("creative_brief")
             if not brief_data:
-                logger.error("Phase1_ScriptGeneration: No creative brief found in context", extra={"project_id": str(project_id)})
+                logger.error(
+                    "Phase1_ScriptGeneration: No creative brief found in context",
+                    extra={"project_id": str(project_id)},
+                )
                 return PhaseResult(
                     success=False,
                     phase=Phase.SCRIPT_GENERATION,
@@ -545,9 +782,12 @@ class Phase1_ScriptGeneration(PhaseHandler):  # noqa: N801
                 "Phase1_ScriptGeneration: Creative brief loaded",
                 extra={"project_id": str(project_id), "title": brief.title},
             )
-            self.state = ScriptGenerationState(project_id=project_id)
+            state = ScriptGenerationState(project_id=project_id)
 
-            logger.info("Phase1_ScriptGeneration: Generating script structure", extra={"project_id": str(project_id)})
+            logger.info(
+                "Phase1_ScriptGeneration: Generating script structure",
+                extra={"project_id": str(project_id)},
+            )
             structure_artifact_id = "artifact:script_generation:script_structure:structure"
             await emit_artifact_upsert(
                 project_id_str,
@@ -576,15 +816,14 @@ class Phase1_ScriptGeneration(PhaseHandler):  # noqa: N801
             )
             master_script = await self.agent.generate_structure(
                 brief,
-                stream_handler=lambda chunk: _emit_artifact_preview_update(
-                    project_id_str,
-                    structure_artifact_id,
-                    "script_generation",
-                    "Building story structure",
-                    chunk,
+                stream_handler=_make_artifact_stream_handler(
+                    project_id=project_id_str,
+                    artifact_id=structure_artifact_id,
+                    phase="script_generation",
+                    title="Building story structure",
                 ),
             )
-            self.state.structure_generated = True
+            state.structure_generated = True
             await emit_artifact_complete(
                 project_id_str,
                 structure_artifact_id,
@@ -655,15 +894,14 @@ class Phase1_ScriptGeneration(PhaseHandler):  # noqa: N801
             )
             master_script = await self.agent.expand_shots(
                 master_script,
-                stream_handler=lambda chunk: _emit_artifact_preview_update(
-                    project_id_str,
-                    expansion_artifact_id,
-                    "script_generation",
-                    "Refining beats and shot details",
-                    chunk,
+                stream_handler=_make_artifact_stream_handler(
+                    project_id=project_id_str,
+                    artifact_id=expansion_artifact_id,
+                    phase="script_generation",
+                    title="Refining beats and shot details",
                 ),
             )
-            self.state.shots_expanded = True
+            state.shots_expanded = True
             await emit_artifact_complete(
                 project_id_str,
                 expansion_artifact_id,
@@ -727,10 +965,15 @@ class Phase1_ScriptGeneration(PhaseHandler):  # noqa: N801
             is_valid, errors = await self.agent.validate_script(master_script)
 
             if not is_valid:
-                self.state.errors = errors
+                state.errors = errors
+                previous_score = self._validation_error_score(errors)
                 logger.warning(
                     "Phase1_ScriptGeneration: Script validation failed, attempting fixes",
-                    extra={"project_id": str(project_id), "error_count": len(errors), "errors": errors[:3]},
+                    extra={
+                        "project_id": str(project_id),
+                        "error_count": len(errors),
+                        "errors": errors[:3],
+                    },
                 )
                 for attempt in range(3):
                     logger.debug(
@@ -745,7 +988,20 @@ class Phase1_ScriptGeneration(PhaseHandler):  # noqa: N801
                             extra={"project_id": str(project_id), "attempt": attempt + 1},
                         )
                         break
-                    self.state.errors = errors
+                    next_score = self._validation_error_score(errors)
+                    state.errors = errors
+                    if next_score >= previous_score:
+                        logger.warning(
+                            "Phase1_ScriptGeneration: Script fix attempt did not improve validation score",
+                            extra={
+                                "project_id": str(project_id),
+                                "attempt": attempt + 1,
+                                "previous_score": previous_score,
+                                "next_score": next_score,
+                            },
+                        )
+                        break
+                    previous_score = next_score
 
                 if not is_valid:
                     await emit_phase_item_progress(
@@ -769,10 +1025,14 @@ class Phase1_ScriptGeneration(PhaseHandler):  # noqa: N801
                         success=False,
                         phase=Phase.SCRIPT_GENERATION,
                         error=f"Script validation failed: {errors}",
+                        error_message=f"Script validation failed: {errors}",
+                        error_code="SCRIPT_VALIDATION_FAILED",
+                        error_type="StructuredOutputValidationError",
+                        failed_stage="script_validation",
                         checkpoint_required=True,
                     )
 
-            self.state.validated = True
+            state.validated = True
             await emit_phase_item_progress(
                 project_id=project_id_str,
                 phase="script_generation",
@@ -802,22 +1062,106 @@ class Phase1_ScriptGeneration(PhaseHandler):  # noqa: N801
                 phase=Phase.SCRIPT_GENERATION,
                 data={
                     "master_script": master_script.model_dump(mode="json"),
-                    "state": self.state.model_dump(mode="json"),
+                    "state": state.model_dump(mode="json"),
                 },
                 checkpoint_required=False,
                 next_phase=Phase.ASSET_GENERATION,
             )
+        except StructuredOutputValidationError as exc:
+            logger.warning(
+                "Phase1_ScriptGeneration: Structured output validation failed",
+                extra={
+                    "project_id": str(project_id),
+                    "stage": exc.stage,
+                    "error_count": len(exc.validation_errors),
+                },
+            )
+            await emit_phase_item_progress(
+                project_id=str(project_id),
+                phase="script_generation",
+                item_type="script_structure",
+                item_id="structure",
+                item_name="Building story structure",
+                current_item=0,
+                total_items=3,
+                status="checkpoint",
+                prompt_text=_clip_text("Structured output validation failed"),
+                stream_text=_clip_text(
+                    "; ".join(
+                        str(error.get("message") or error.get("field") or "")
+                        for error in exc.validation_errors[:3]
+                    )
+                ),
+                metadata={
+                    "failed_stage": exc.stage,
+                    "validation_errors": exc.validation_errors[:10],
+                },
+            )
+            return PhaseResult(
+                success=False,
+                phase=Phase.SCRIPT_GENERATION,
+                error=f"Script validation failed for {exc.stage}",
+                error_message=f"Script validation failed for {exc.stage}",
+                error_code="SCRIPT_VALIDATION_FAILED",
+                error_type="StructuredOutputValidationError",
+                failed_stage=exc.stage,
+                checkpoint_required=True,
+                data={
+                    "failed_stage": exc.stage,
+                    "validation_errors": exc.validation_errors,
+                    "raw_payload": exc.raw_payload,
+                },
+            )
+        except asyncio.TimeoutError as exc:
+            await emit_phase_item_progress(
+                project_id=str(project_id),
+                phase="script_generation",
+                item_type="script_generation",
+                item_id="structure",
+                item_name="Script generation",
+                current_item=0,
+                total_items=3,
+                status="failed",
+                prompt_text=_clip_text("Script generation timed out"),
+                stream_text=_clip_text("Script generation timed out"),
+                metadata={"failed_stage": "script_generation", "error_code": "TIMEOUT"},
+            )
+            raise PhaseExecutionError(
+                error_code="TIMEOUT",
+                error_message="script_generation timed out",
+                failed_stage="script_generation",
+                retriable=True,
+                error_type=type(exc).__name__,
+            ) from exc
         except Exception as e:
             logger.exception(
                 "Phase1_ScriptGeneration: Exception during execution",
                 extra={"project_id": str(project_id), "error_type": type(e).__name__},
             )
-            return PhaseResult(
-                success=False,
-                phase=Phase.SCRIPT_GENERATION,
-                error=str(e),
-                checkpoint_required=False,
+            await emit_phase_item_progress(
+                project_id=str(project_id),
+                phase="script_generation",
+                item_type="script_generation",
+                item_id="structure",
+                item_name="Script generation",
+                current_item=0,
+                total_items=3,
+                status="failed",
+                prompt_text=_clip_text("Script generation failed"),
+                stream_text=_clip_text(str(e) or type(e).__name__),
+                metadata={
+                    "failed_stage": "script_generation",
+                    "error_code": "SCRIPT_GENERATION_ERROR",
+                    "error_type": type(e).__name__,
+                },
             )
+            raise PhaseExecutionError(
+                error_code="SCRIPT_GENERATION_ERROR",
+                error_message=str(e) or "script_generation failed",
+                failed_stage="script_generation",
+                retriable=True,
+                error_type=type(e).__name__,
+            ) from e
 
     async def validate_input(self, project_id: UUID) -> bool:
         return True
@@ -829,13 +1173,15 @@ class Phase1_ScriptGeneration(PhaseHandler):  # noqa: N801
 class Phase2_AssetGeneration(PhaseHandler):  # noqa: N801
     def __init__(self):
         self.qc_agent = QCAgent() if settings.QC_ENABLED else None
+        self._qc_enabled = False
         self.image_service = ImageGenerationService()
-        self.min_qc_score = settings.QC_FRAME_MIN_SCORE + 10  # Assets need higher quality
-        self.max_qc_retries = settings.PIPELINE_MAX_RETRIES
+        self.min_qc_score = min(settings.QC_FRAME_MIN_SCORE + 10, 95)  # Assets need higher quality, capped at 95
+        self.max_qc_retries = min(3, settings.PIPELINE_MAX_RETRIES)  # PRD: up to 3 QC retries
         self._parallel_semaphore = asyncio.Semaphore(settings.PIPELINE_IMAGE_CONCURRENCY)
 
     async def execute(self, project_id: UUID, context: dict[str, Any]) -> PhaseResult:
         try:
+            self._qc_enabled = bool(settings.QC_ENABLED and context.get("qc_required", False))
             master_script_data = context.get("master_script")
             if not master_script_data:
                 return PhaseResult(
@@ -856,127 +1202,173 @@ class Phase2_AssetGeneration(PhaseHandler):  # noqa: N801
             project_id_str = str(project_id)
 
             # Calculate total assets for progress tracking
-            total_assets = 1 + len(master_script.characters) + len(master_script.locations) + len(master_script.props)
+            # PRD: 2 style frames (not 1) + characters + locations + props
+            num_style_frames = 2
+            total_assets = (
+                num_style_frames
+                + len(master_script.characters)
+                + len(master_script.locations)
+                + len(master_script.props)
+            )
             current_asset = 0
 
-            # Generate style frame FIRST (required as visual reference for other assets)
-            await emit_phase_item_progress(
-                project_id=project_id_str,
-                phase="asset_generation",
-                item_type="style_frame",
-                item_id="style_frame",
-                item_name="Style Frame",
-                current_item=current_asset,
-                total_items=total_assets,
-                status="generating",
-                prompt_text=_clip_text(master_script.style_guide.visual_aesthetic),
-                stream_text=_clip_text(master_script.style_guide.visual_aesthetic),
-            )
-            style_frame = await self._generate_with_qc(
-                lambda feedback: self._generate_style_frame(
-                    master_script,
-                    project_id_str,
-                    feedback,
-                ),
-                specification={
-                    "asset_type": AssetType.style_frame.value,
-                    "visual_aesthetic": master_script.style_guide.visual_aesthetic,
-                },
-                asset_label="style_frame",
-            )
-            if style_frame:
-                assets_generated["style_frames"].append(style_frame)
+            # Generate style frames FIRST (required as visual reference for other assets)
+            # PRD requires 2 reference frames
+            style_frame = None
+            for sf_idx in range(num_style_frames):
+                sf_label = f"style_frame_{sf_idx + 1}"
                 await emit_phase_item_progress(
                     project_id=project_id_str,
                     phase="asset_generation",
                     item_type="style_frame",
-                    item_id="style_frame",
-                    item_name="Style Frame",
-                    current_item=current_asset + 1,
+                    item_id=sf_label,
+                    item_name=f"Style Frame {sf_idx + 1}",
+                    current_item=current_asset,
                     total_items=total_assets,
-                    status="complete",
-                    prompt_text=_clip_text((style_frame.get("metadata") or {}).get("prompt")),
-                    stream_text=_clip_text((style_frame.get("metadata") or {}).get("prompt")),
-                    output_url=style_frame.get("url"),
-                    thumbnail_url=style_frame.get("url"),
+                    status="generating",
+                    prompt_text=_clip_text(master_script.style_guide.visual_aesthetic),
+                    stream_text=_clip_text(master_script.style_guide.visual_aesthetic),
                 )
-            current_asset += 1
-
-            # Generate characters, locations, and props IN PARALLEL
-            async def generate_character_with_semaphore(char_id: str, char_def: Any, idx: int) -> tuple[str, dict[str, Any] | None]:
-                async with self._parallel_semaphore:
-                    char_name = getattr(char_def, "name", char_id)
+                sf_result = await self._generate_with_qc(
+                    lambda feedback: self._generate_style_frame(
+                        master_script,
+                        project_id_str,
+                        feedback,
+                    ),
+                    specification={
+                        "asset_type": AssetType.style_frame.value,
+                        "visual_aesthetic": master_script.style_guide.visual_aesthetic,
+                    },
+                    asset_label=sf_label,
+                )
+                if sf_result:
+                    assets_generated["style_frames"].append(sf_result)
+                    # Use the first style frame as the primary visual reference
+                    if style_frame is None:
+                        style_frame = sf_result
                     await emit_phase_item_progress(
                         project_id=project_id_str,
                         phase="asset_generation",
-                        item_type="character",
-                        item_id=char_id,
-                        item_name=f"Character: {char_name}",
-                        current_item=current_asset + idx,
+                        item_type="style_frame",
+                        item_id=sf_label,
+                        item_name=f"Style Frame {sf_idx + 1}",
+                        current_item=current_asset + 1,
                         total_items=total_assets,
-                        status="generating",
-                        prompt_text=_clip_text(
-                            f"{char_name} {getattr(char_def, 'role', '')} {getattr(char_def, 'description', '')}"
-                        ),
-                        stream_text=_clip_text(
-                            f"{char_name} {getattr(char_def, 'role', '')} {getattr(char_def, 'description', '')}"
-                        ),
+                        status="complete",
+                        prompt_text=_clip_text((sf_result.get("metadata") or {}).get("prompt")),
+                        stream_text=_clip_text((sf_result.get("metadata") or {}).get("prompt")),
+                        output_url=sf_result.get("url"),
+                        thumbnail_url=sf_result.get("url"),
                     )
-                    try:
-                        char_ref = await self._generate_with_qc(
-                            lambda feedback, _char_id=char_id, _char_def=char_def: (
-                                self._generate_character_reference(
-                                    _char_id,
-                                    _char_def,
-                                    style_frame,
-                                    project_id_str,
-                                    feedback,
-                                )
-                            ),
-                            specification={
-                                "asset_type": AssetType.character_reference.value,
-                                "character_id": char_id,
-                                "name": getattr(char_def, "name", ""),
-                                "role": getattr(char_def, "role", ""),
-                                "description": getattr(char_def, "description", ""),
-                            },
-                            asset_label=f"character:{char_id}",
-                        )
-                        if char_ref:
-                            await emit_phase_item_progress(
-                                project_id=project_id_str,
-                                phase="asset_generation",
-                                item_type="character",
-                                item_id=char_id,
-                                item_name=f"Character: {char_name}",
-                                current_item=current_asset + idx + 1,
-                                total_items=total_assets,
-                                status="complete",
-                                prompt_text=_clip_text((char_ref.get("metadata") or {}).get("prompt")),
-                                stream_text=_clip_text((char_ref.get("metadata") or {}).get("prompt")),
-                                output_url=char_ref.get("url"),
-                                thumbnail_url=char_ref.get("url"),
-                            )
-                        return (char_id, char_ref)
-                    except Exception as e:
-                        logger.error(f"Failed to generate character {char_id}: {e}")
+                current_asset += 1
+
+            # Style frame is required as the visual reference for all other
+            # assets.  Continuing without it would produce inconsistent results.
+            if style_frame is None:
+                logger.error(
+                    "All style frame generations returned None — halting asset generation",
+                    extra={"project_id": str(project_id)},
+                )
+                return PhaseResult(
+                    success=False,
+                    phase=Phase.ASSET_GENERATION,
+                    error="Style frame generation failed; cannot proceed without visual reference",
+                    error_message="Style frame generation failed; cannot proceed without visual reference",
+                    error_code="STYLE_FRAME_REQUIRED",
+                    checkpoint_required=False,
+                )
+
+            # Generate characters, locations, and props IN PARALLEL
+            async def generate_character_with_semaphore(
+                char_id: str, char_def: Any, idx: int
+            ) -> tuple[str, list[dict[str, Any]]]:
+                async with self._parallel_semaphore:
+                    char_name = getattr(char_def, "name", char_id)
+                    # PRD: generate 4 reference images per character with different angles/poses
+                    num_refs_per_char = 4
+                    angle_labels = ["front", "three_quarter", "side_profile", "back_view"]
+                    char_refs: list[dict[str, Any]] = []
+                    for ref_idx in range(num_refs_per_char):
+                        angle = angle_labels[ref_idx]
+                        item_id = f"{char_id}_{angle}"
                         await emit_phase_item_progress(
                             project_id=project_id_str,
                             phase="asset_generation",
                             item_type="character",
-                            item_id=char_id,
-                            item_name=f"Character: {char_name}",
+                            item_id=item_id,
+                            item_name=f"Character: {char_name} ({angle})",
                             current_item=current_asset + idx,
                             total_items=total_assets,
-                            status="failed",
+                            status="generating",
                             prompt_text=_clip_text(
-                                f"{char_name} {getattr(char_def, 'role', '')} {getattr(char_def, 'description', '')}"
+                                f"{char_name} {getattr(char_def, 'role', '')} {angle} view"
                             ),
-                            stream_text=_clip_text(str(e)),
+                            stream_text=_clip_text(
+                                f"{char_name} {getattr(char_def, 'role', '')} {angle} view"
+                            ),
                         )
-                        return (char_id, None)
+                        try:
+                            char_ref = await self._generate_with_qc(
+                                lambda feedback, _char_id=char_id, _char_def=char_def, _angle=angle: (
+                                    self._generate_character_reference(
+                                        _char_id,
+                                        _char_def,
+                                        style_frame,
+                                        project_id_str,
+                                        feedback,
+                                        angle=_angle,
+                                    )
+                                ),
+                                specification={
+                                    "asset_type": AssetType.character_reference.value,
+                                    "character_id": char_id,
+                                    "name": getattr(char_def, "name", ""),
+                                    "role": getattr(char_def, "role", ""),
+                                    "description": getattr(char_def, "description", ""),
+                                },
+                                asset_label=f"character:{char_id}:{angle}",
+                            )
+                            if char_ref:
+                                char_refs.append(char_ref)
+                                await emit_phase_item_progress(
+                                    project_id=project_id_str,
+                                    phase="asset_generation",
+                                    item_type="character",
+                                    item_id=item_id,
+                                    item_name=f"Character: {char_name} ({angle})",
+                                    current_item=current_asset + idx + 1,
+                                    total_items=total_assets,
+                                    status="complete",
+                                    prompt_text=_clip_text(
+                                        (char_ref.get("metadata") or {}).get("prompt")
+                                    ),
+                                    stream_text=_clip_text(
+                                        (char_ref.get("metadata") or {}).get("prompt")
+                                    ),
+                                    output_url=char_ref.get("url"),
+                                    thumbnail_url=char_ref.get("url"),
+                                )
+                        except Exception as e:
+                            logger.error(f"Failed to generate character {char_id} ({angle}): {e}")
+                            await emit_phase_item_progress(
+                                project_id=project_id_str,
+                                phase="asset_generation",
+                                item_type="character",
+                                item_id=item_id,
+                                item_name=f"Character: {char_name} ({angle})",
+                                current_item=current_asset + idx,
+                                total_items=total_assets,
+                                status="failed",
+                                prompt_text=_clip_text(
+                                    f"{char_name} {getattr(char_def, 'role', '')} {angle} view"
+                                ),
+                                stream_text=_clip_text(str(e)),
+                            )
+                    return (char_id, char_refs)
 
-            async def generate_location_with_semaphore(loc_id: str, loc_def: Any, idx: int) -> tuple[str, dict[str, Any] | None]:
+            async def generate_location_with_semaphore(
+                loc_id: str, loc_def: Any, idx: int
+            ) -> tuple[str, dict[str, Any] | None]:
                 async with self._parallel_semaphore:
                     loc_name = getattr(loc_def, "name", loc_id)
                     await emit_phase_item_progress(
@@ -997,12 +1389,14 @@ class Phase2_AssetGeneration(PhaseHandler):  # noqa: N801
                     )
                     try:
                         location = await self._generate_with_qc(
-                            lambda feedback, _loc_id=loc_id, _loc_def=loc_def: self._generate_location(
-                                _loc_id,
-                                _loc_def,
-                                style_frame,
-                                project_id_str,
-                                feedback,
+                            lambda feedback, _loc_id=loc_id, _loc_def=loc_def: (
+                                self._generate_location(
+                                    _loc_id,
+                                    _loc_def,
+                                    style_frame,
+                                    project_id_str,
+                                    feedback,
+                                )
                             ),
                             specification={
                                 "asset_type": AssetType.location_background.value,
@@ -1021,11 +1415,18 @@ class Phase2_AssetGeneration(PhaseHandler):  # noqa: N801
                                 item_type="location",
                                 item_id=loc_id,
                                 item_name=f"Location: {loc_name}",
-                                current_item=current_asset + len(master_script.characters) + idx + 1,
+                                current_item=current_asset
+                                + len(master_script.characters)
+                                + idx
+                                + 1,
                                 total_items=total_assets,
                                 status="complete",
-                                prompt_text=_clip_text((location.get("metadata") or {}).get("prompt")),
-                                stream_text=_clip_text((location.get("metadata") or {}).get("prompt")),
+                                prompt_text=_clip_text(
+                                    (location.get("metadata") or {}).get("prompt")
+                                ),
+                                stream_text=_clip_text(
+                                    (location.get("metadata") or {}).get("prompt")
+                                ),
                                 output_url=location.get("url"),
                                 thumbnail_url=location.get("url"),
                             )
@@ -1048,7 +1449,9 @@ class Phase2_AssetGeneration(PhaseHandler):  # noqa: N801
                         )
                         return (loc_id, None)
 
-            async def generate_prop_with_semaphore(prop_id: str, prop_def: Any, idx: int) -> tuple[str, dict[str, Any] | None]:
+            async def generate_prop_with_semaphore(
+                prop_id: str, prop_def: Any, idx: int
+            ) -> tuple[str, dict[str, Any] | None]:
                 async with self._parallel_semaphore:
                     prop_name = getattr(prop_def, "name", prop_id)
                     await emit_phase_item_progress(
@@ -1057,7 +1460,10 @@ class Phase2_AssetGeneration(PhaseHandler):  # noqa: N801
                         item_type="prop",
                         item_id=prop_id,
                         item_name=f"Prop: {prop_name}",
-                        current_item=current_asset + len(master_script.characters) + len(master_script.locations) + idx,
+                        current_item=current_asset
+                        + len(master_script.characters)
+                        + len(master_script.locations)
+                        + idx,
                         total_items=total_assets,
                         status="generating",
                         prompt_text=_clip_text(
@@ -1069,12 +1475,14 @@ class Phase2_AssetGeneration(PhaseHandler):  # noqa: N801
                     )
                     try:
                         prop = await self._generate_with_qc(
-                            lambda feedback, _prop_id=prop_id, _prop_def=prop_def: self._generate_prop(
-                                _prop_id,
-                                _prop_def,
-                                style_frame,
-                                project_id_str,
-                                feedback,
+                            lambda feedback, _prop_id=prop_id, _prop_def=prop_def: (
+                                self._generate_prop(
+                                    _prop_id,
+                                    _prop_def,
+                                    style_frame,
+                                    project_id_str,
+                                    feedback,
+                                )
                             ),
                             specification={
                                 "asset_type": AssetType.prop_reference.value,
@@ -1091,7 +1499,11 @@ class Phase2_AssetGeneration(PhaseHandler):  # noqa: N801
                                 item_type="prop",
                                 item_id=prop_id,
                                 item_name=f"Prop: {prop_name}",
-                                current_item=current_asset + len(master_script.characters) + len(master_script.locations) + idx + 1,
+                                current_item=current_asset
+                                + len(master_script.characters)
+                                + len(master_script.locations)
+                                + idx
+                                + 1,
                                 total_items=total_assets,
                                 status="complete",
                                 prompt_text=_clip_text((prop.get("metadata") or {}).get("prompt")),
@@ -1108,7 +1520,10 @@ class Phase2_AssetGeneration(PhaseHandler):  # noqa: N801
                             item_type="prop",
                             item_id=prop_id,
                             item_name=f"Prop: {prop_name}",
-                            current_item=current_asset + len(master_script.characters) + len(master_script.locations) + idx,
+                            current_item=current_asset
+                            + len(master_script.characters)
+                            + len(master_script.locations)
+                            + idx,
                             total_items=total_assets,
                             status="failed",
                             prompt_text=_clip_text(
@@ -1121,11 +1536,17 @@ class Phase2_AssetGeneration(PhaseHandler):  # noqa: N801
             # Build parallel tasks for all assets
             parallel_tasks: list[asyncio.Task] = []
             for idx, (char_id, char_def) in enumerate(master_script.characters.items()):
-                parallel_tasks.append(asyncio.create_task(generate_character_with_semaphore(char_id, char_def, idx)))
+                parallel_tasks.append(
+                    asyncio.create_task(generate_character_with_semaphore(char_id, char_def, idx))
+                )
             for idx, (loc_id, loc_def) in enumerate(master_script.locations.items()):
-                parallel_tasks.append(asyncio.create_task(generate_location_with_semaphore(loc_id, loc_def, idx)))
+                parallel_tasks.append(
+                    asyncio.create_task(generate_location_with_semaphore(loc_id, loc_def, idx))
+                )
             for idx, (prop_id, prop_def) in enumerate(master_script.props.items()):
-                parallel_tasks.append(asyncio.create_task(generate_prop_with_semaphore(prop_id, prop_def, idx)))
+                parallel_tasks.append(
+                    asyncio.create_task(generate_prop_with_semaphore(prop_id, prop_def, idx))
+                )
 
             # Execute all tasks in parallel
             if parallel_tasks:
@@ -1136,12 +1557,15 @@ class Phase2_AssetGeneration(PhaseHandler):  # noqa: N801
                         continue
                     if isinstance(result, tuple):
                         asset_id, asset_data = result
-                        if asset_data:
+                        # Character refs now return a list of dicts
+                        if isinstance(asset_data, list):
+                            for item in asset_data:
+                                if item:
+                                    assets_generated["character_references"].append(item)
+                        elif isinstance(asset_data, dict) and asset_data:
                             # Determine asset type from the data
                             asset_type = asset_data.get("metadata", {}).get("asset_type", "")
-                            if "character" in asset_type or asset_id in master_script.characters:
-                                assets_generated["character_references"].append(asset_data)
-                            elif "location" in asset_type or asset_id in master_script.locations:
+                            if "location" in asset_type or asset_id in master_script.locations:
                                 assets_generated["locations"].append(asset_data)
                             elif "prop" in asset_type or asset_id in master_script.props:
                                 assets_generated["props"].append(asset_data)
@@ -1183,7 +1607,7 @@ class Phase2_AssetGeneration(PhaseHandler):  # noqa: N801
         asset_label: str,
     ) -> dict[str, Any] | None:
         # Fast path: skip QC entirely when disabled
-        if not settings.QC_ENABLED:
+        if not self._qc_enabled:
             candidate = await generator(None)
             if candidate:
                 metadata = dict(candidate.get("metadata") or {})
@@ -1192,33 +1616,19 @@ class Phase2_AssetGeneration(PhaseHandler):  # noqa: N801
                 candidate["metadata"] = metadata
             return candidate
 
-        # QC path: retry loop with evaluation
-        feedback: str | None = None
-        last_result: dict[str, Any] | None = None
-        for _attempt in range(1, self.max_qc_retries + 1):
-            candidate = await generator(feedback)
-            if not candidate:
-                continue
+        # QC path: delegate to shared retry loop
+        async def _gen(feedback: str | None) -> dict[str, Any] | None:
+            return await generator(feedback)
 
-            qc = await self._evaluate_asset_qc(candidate.get("url"), specification)
-            metadata = dict(candidate.get("metadata") or {})
-            metadata["qc_enabled"] = True
-            metadata["qc_score"] = qc["score"]
-            metadata["qc_issues"] = qc["issues"]
-            metadata["qc_suggestions"] = qc["suggestions"]
-            metadata["qc_passed"] = qc["passed"]
-            candidate["metadata"] = metadata
-            last_result = candidate
+        def _eval(candidate: dict[str, Any]) -> Any:
+            return self._evaluate_asset_qc(candidate.get("url"), specification)
 
-            if qc["passed"]:
-                return candidate
-
-            feedback = "; ".join(qc["suggestions"][:2] or qc["issues"][:2])
-
-        if last_result:
-            score = (last_result.get("metadata") or {}).get("qc_score")
-            raise AIServiceError(f"QC threshold not met for {asset_label} (score: {score})")
-        raise AIServiceError(f"Asset generation failed for {asset_label}")
+        return await _run_qc_retry_loop(
+            generate_fn=_gen,
+            evaluate_fn=_eval,
+            asset_label=asset_label,
+            max_retries=self.max_qc_retries,
+        )
 
     async def _evaluate_asset_qc(
         self,
@@ -1293,6 +1703,7 @@ class Phase2_AssetGeneration(PhaseHandler):  # noqa: N801
         style_frame: dict[str, Any] | None,
         project_id: str,
         qc_feedback: str | None = None,
+        angle: str | None = None,
     ) -> dict[str, Any] | None:
         """Generate a character reference image."""
         try:
@@ -1304,6 +1715,15 @@ class Phase2_AssetGeneration(PhaseHandler):  # noqa: N801
             char_desc_parts = [
                 f"{char_def.role} character",
             ]
+            # PRD: vary angle/pose per reference image
+            angle_pose_map = {
+                "front": "front-facing portrait, neutral expression, looking directly at camera",
+                "three_quarter": "three-quarter view, slight turn, showing depth and profile",
+                "side_profile": "side profile view, sharp silhouette, showing facial structure",
+                "back_view": "back view, showing hair, costume details from behind",
+            }
+            if angle and angle in angle_pose_map:
+                char_desc_parts.append(angle_pose_map[angle])
             if char_def.demographics:
                 demo = char_def.demographics
                 demo_parts = []
@@ -1364,7 +1784,7 @@ class Phase2_AssetGeneration(PhaseHandler):  # noqa: N801
             )
 
             return {
-                "id": f"char_ref_{char_id}",
+                "id": f"char_ref_{char_id}_{angle or 'default'}",
                 "type": AssetType.character_reference.value,
                 "character_id": char_id,
                 "url": generated.image_url,
@@ -1373,6 +1793,7 @@ class Phase2_AssetGeneration(PhaseHandler):  # noqa: N801
                     "name": char_def.name,
                     "role": char_def.role,
                     "prompt": generated.prompt,
+                    "angle": angle or "front",
                 },
             }
         except Exception as e:
@@ -1548,7 +1969,7 @@ class Phase3_ShotPromptBuilding(PhaseHandler):  # noqa: N801
                     stream_text=_clip_text(shot.action_description or shot.shot_type),
                     metadata={"shot_type": str(shot.shot_type)},
                 )
-                prompt = await self._build_shot_prompt(shot, master_script, asset_registry)
+                prompt = self._build_shot_prompt(shot, master_script, asset_registry)
                 shot_prompts.append(prompt)
                 await emit_phase_item_progress(
                     project_id=project_id_str,
@@ -1584,7 +2005,7 @@ class Phase3_ShotPromptBuilding(PhaseHandler):  # noqa: N801
                 checkpoint_required=False,
             )
 
-    async def _build_shot_prompt(
+    def _build_shot_prompt(
         self,
         shot: ShotDefinition,
         master_script: MasterScript,
@@ -1718,13 +2139,15 @@ class Phase3_ShotPromptBuilding(PhaseHandler):  # noqa: N801
                 parts.append(f"Costume: {char.default_costume.description}")
             if style_desc:
                 parts.append(f"Style: {style_desc}")
-            asset_prompts.append({
-                "entity_type": "character",
-                "entity_id": char_id,
-                "entity_name": char.name,
-                "prompt": ". ".join(parts),
-                "asset_type": "character_ref",
-            })
+            asset_prompts.append(
+                {
+                    "entity_type": "character",
+                    "entity_id": char_id,
+                    "entity_name": char.name,
+                    "prompt": ". ".join(parts),
+                    "asset_type": AssetType.character_reference.value,
+                }
+            )
 
         for loc_id, loc in master_script.locations.items():
             parts = [f"Location background: {loc.name}"]
@@ -1732,13 +2155,15 @@ class Phase3_ShotPromptBuilding(PhaseHandler):  # noqa: N801
                 parts.append(f"Mood: {loc.ambient_mood}")
             if style_desc:
                 parts.append(f"Style: {style_desc}")
-            asset_prompts.append({
-                "entity_type": "location",
-                "entity_id": loc_id,
-                "entity_name": loc.name,
-                "prompt": ". ".join(parts),
-                "asset_type": "location_background",
-            })
+            asset_prompts.append(
+                {
+                    "entity_type": "location",
+                    "entity_id": loc_id,
+                    "entity_name": loc.name,
+                    "prompt": ". ".join(parts),
+                    "asset_type": "location_background",
+                }
+            )
 
         for prop_id, prop in master_script.props.items():
             parts = [f"Prop reference: {prop.name}"]
@@ -1746,13 +2171,15 @@ class Phase3_ShotPromptBuilding(PhaseHandler):  # noqa: N801
                 parts.append(prop.visual_description)
             if style_desc:
                 parts.append(f"Style: {style_desc}")
-            asset_prompts.append({
-                "entity_type": "prop",
-                "entity_id": prop_id,
-                "entity_name": prop.name,
-                "prompt": ". ".join(parts),
-                "asset_type": "prop_ref",
-            })
+            asset_prompts.append(
+                {
+                    "entity_type": "prop",
+                    "entity_id": prop_id,
+                    "entity_name": prop.name,
+                    "prompt": ". ".join(parts),
+                    "asset_type": "prop_ref",
+                }
+            )
 
         return asset_prompts
 
@@ -1778,33 +2205,39 @@ class Phase3_ShotPromptBuilding(PhaseHandler):  # noqa: N801
                         voice_parts.append(f"pace: {vp.pace}")
                     voice_desc = ", ".join(voice_parts)
 
-                audio_prompts.append({
-                    "audio_type": "dialogue",
-                    "shot_id": shot.shot_id,
-                    "character_id": dialogue.character_id,
-                    "character_name": char.name if char else dialogue.character_id,
-                    "text": dialogue.text,
-                    "emotion": dialogue.emotion or shot.emotional_beat or "",
-                    "voice_description": voice_desc,
-                })
+                audio_prompts.append(
+                    {
+                        "audio_type": "dialogue",
+                        "shot_id": shot.shot_id,
+                        "character_id": dialogue.character_id,
+                        "character_name": char.name if char else dialogue.character_id,
+                        "text": dialogue.line,
+                        "emotion": dialogue.emotion or shot.emotional_beat or "",
+                        "voice_description": voice_desc,
+                    }
+                )
 
             # SFX cues from action descriptions
             if shot.action_description:
-                audio_prompts.append({
-                    "audio_type": "sfx",
-                    "shot_id": shot.shot_id,
-                    "description": shot.action_description,
-                    "duration": shot.duration_seconds,
-                })
+                audio_prompts.append(
+                    {
+                        "audio_type": "sfx",
+                        "shot_id": shot.shot_id,
+                        "description": shot.action_description,
+                        "duration": shot.duration_seconds,
+                    }
+                )
 
         # Music prompt from style guide
         if master_script.style_guide:
-            audio_prompts.append({
-                "audio_type": "music",
-                "description": f"Background music for {master_script.metadata.title}",
-                "style": master_script.style_guide.visual_aesthetic or "",
-                "duration": master_script.metadata.target_duration or 60.0,
-            })
+            audio_prompts.append(
+                {
+                    "audio_type": "music",
+                    "description": f"Background music for {master_script.metadata.title}",
+                    "style": master_script.style_guide.visual_aesthetic or "",
+                    "duration": master_script.metadata.target_duration or 60.0,
+                }
+            )
 
         return audio_prompts
 
@@ -1833,14 +2266,16 @@ class Phase3_ShotPromptBuilding(PhaseHandler):  # noqa: N801
                 None,
             )
 
-            video_prompts.append({
-                "shot_id": shot.shot_id,
-                "motion_prompt": ". ".join(parts) if parts else "Static shot",
-                "duration": shot.duration_seconds,
-                "shot_type": shot.shot_type,
-                "camera_movement": shot.camera_movement or "static",
-                "image_prompt_ref": matching_prompt.get("prompt") if matching_prompt else "",
-            })
+            video_prompts.append(
+                {
+                    "shot_id": shot.shot_id,
+                    "motion_prompt": ". ".join(parts) if parts else "Static shot",
+                    "duration": shot.duration_seconds,
+                    "shot_type": shot.shot_type,
+                    "camera_movement": shot.camera_movement or "static",
+                    "image_prompt_ref": matching_prompt.get("prompt") if matching_prompt else "",
+                }
+            )
 
         return video_prompts
 
@@ -1854,13 +2289,15 @@ class Phase3_ShotPromptBuilding(PhaseHandler):  # noqa: N801
 class Phase4_FrameGeneration(PhaseHandler):  # noqa: N801
     def __init__(self):
         self.qc_agent = QCAgent() if settings.QC_ENABLED else None
+        self._qc_enabled = False
         self.image_service = ImageGenerationService()
         self.min_qc_score = settings.QC_FRAME_MIN_SCORE
-        self.max_qc_retries = settings.PIPELINE_MAX_RETRIES
+        self.max_qc_retries = min(2, settings.PIPELINE_MAX_RETRIES)
         self._parallel_semaphore = asyncio.Semaphore(settings.PIPELINE_IMAGE_CONCURRENCY)
 
     async def execute(self, project_id: UUID, context: dict[str, Any]) -> PhaseResult:
         try:
+            self._qc_enabled = bool(settings.QC_ENABLED and context.get("qc_required", False))
             shot_prompts = context.get("shot_prompts", [])
             master_script_data = context.get("master_script")
             asset_registry = context.get("asset_registry", {})
@@ -1880,25 +2317,93 @@ class Phase4_FrameGeneration(PhaseHandler):  # noqa: N801
             # Extract style frame URL from asset registry for visual consistency
             style_frame_url = self._get_style_frame_url(asset_registry)
             if style_frame_url:
-                logger.info(f"Using style frame URL for visual consistency: {style_frame_url[:50]}...")
+                logger.info(
+                    f"Using style frame URL for visual consistency: {style_frame_url[:50]}..."
+                )
 
-            # Generate all frames in parallel with semaphore limiting
-            async def generate_frame_with_semaphore(idx: int, prompt_data: dict[str, Any]) -> dict[str, Any] | None:
-                async with self._parallel_semaphore:
-                    shot_id = prompt_data.get("shot_id", "unknown")
-                    shot_label = f"Frame {idx + 1} of {total_shots}"
+            # Generate frames with serialization for shared characters.
+            # PRD #83: Group shots by shared characters; serialize within each group
+            # while still parallelizing across groups for consistency.
+            # PRD #90: Pass continuity_anchor from previous shot's frame.
 
-                    await emit_shot_generation_started(
-                        project_id=project_id_str,
-                        shot_id=shot_id,
-                        shot_index=idx,
-                        total_shots=total_shots,
-                        phase="frame_generation",
-                        label=shot_label,
-                        prompt_text=_clip_text(prompt_data.get("prompt")),
-                        stream_text=_clip_text(prompt_data.get("prompt")),
+            # Track generated frames by shot_id for continuity_anchor (Issue #90)
+            frames_by_shot: dict[str, dict[str, Any]] = {}
+
+            async def generate_frame(idx: int, prompt_data: dict[str, Any]) -> dict[str, Any] | None:
+                shot_id = prompt_data.get("shot_id", "unknown")
+                shot_label = f"Frame {idx + 1} of {total_shots}"
+
+                await emit_shot_generation_started(
+                    project_id=project_id_str,
+                    shot_id=shot_id,
+                    shot_index=idx,
+                    total_shots=total_shots,
+                    phase="frame_generation",
+                    label=shot_label,
+                    prompt_text=_clip_text(prompt_data.get("prompt")),
+                    stream_text=_clip_text(prompt_data.get("prompt")),
+                )
+
+                await emit_phase_item_progress(
+                    project_id=project_id_str,
+                    phase="frame_generation",
+                    item_type="frame",
+                    item_id=shot_id,
+                    item_name=shot_label,
+                    current_item=idx,
+                    total_items=total_shots,
+                    status="generating",
+                    prompt_text=_clip_text(prompt_data.get("prompt")),
+                    stream_text=_clip_text(prompt_data.get("prompt")),
+                )
+
+                try:
+                    # Issue #90: Extract continuity_anchor from previous shot's last frame
+                    continuity_anchor_url = self._get_continuity_anchor(
+                        idx, shot_prompts, frames_by_shot
                     )
 
+                    frame = await self._generate_frame_with_qc(
+                        prompt_data, master_script, project_id_str, style_frame_url,
+                        continuity_anchor_url=continuity_anchor_url,
+                    )
+                    await emit_phase_item_progress(
+                        project_id=project_id_str,
+                        phase="frame_generation",
+                        item_type="frame",
+                        item_id=shot_id,
+                        item_name=shot_label,
+                        current_item=idx + 1,
+                        total_items=total_shots,
+                        status="complete",
+                        prompt_text=_clip_text(
+                            (frame.get("metadata") or {}).get("generation_prompt")
+                            or prompt_data.get("prompt")
+                        ),
+                        stream_text=_clip_text(
+                            (frame.get("metadata") or {}).get("generation_prompt")
+                            or prompt_data.get("prompt")
+                        ),
+                        output_url=frame.get("url"),
+                        thumbnail_url=frame.get("url"),
+                        metadata=frame.get("metadata") or {},
+                    )
+
+                    await emit_processing_log(
+                        project_id=project_id_str,
+                        level="info",
+                        message=f"Generated {shot_label}",
+                        details={"shot_id": shot_id, "status": "complete"},
+                    )
+                    return frame
+                except Exception as e:
+                    logger.error(f"Failed to generate frame {shot_id}: {e}")
+                    await emit_processing_log(
+                        project_id=project_id_str,
+                        level="error",
+                        message=f"Failed to generate {shot_label}: {str(e)[:100]}",
+                        details={"shot_id": shot_id, "status": "failed"},
+                    )
                     await emit_phase_item_progress(
                         project_id=project_id_str,
                         phase="frame_generation",
@@ -1907,74 +2412,67 @@ class Phase4_FrameGeneration(PhaseHandler):  # noqa: N801
                         item_name=shot_label,
                         current_item=idx,
                         total_items=total_shots,
-                        status="generating",
+                        status="failed",
                         prompt_text=_clip_text(prompt_data.get("prompt")),
-                        stream_text=_clip_text(prompt_data.get("prompt")),
+                        stream_text=_clip_text(str(e)),
                     )
+                    return None
 
-                    try:
-                        frame = await self._generate_frame_with_qc(
-                            prompt_data, master_script, project_id_str, style_frame_url
-                        )
-                        await emit_phase_item_progress(
-                            project_id=project_id_str,
-                            phase="frame_generation",
-                            item_type="frame",
-                            item_id=shot_id,
-                            item_name=shot_label,
-                            current_item=idx + 1,
-                            total_items=total_shots,
-                            status="complete",
-                            prompt_text=_clip_text(
-                                (frame.get("metadata") or {}).get("generation_prompt")
-                                or prompt_data.get("prompt")
-                            ),
-                            stream_text=_clip_text(
-                                (frame.get("metadata") or {}).get("generation_prompt")
-                                or prompt_data.get("prompt")
-                            ),
-                            output_url=frame.get("url"),
-                            thumbnail_url=frame.get("url"),
-                            metadata=frame.get("metadata") or {},
-                        )
+            # Group shots by shared characters: shots sharing any character
+            # end up in the same group and are serialized within it.
+            character_to_group: dict[str, int] = {}
+            groups: dict[int, list[tuple[int, dict[str, Any]]]] = defaultdict(list)
 
-                        await emit_processing_log(
-                            project_id=project_id_str,
-                            level="info",
-                            message=f"Generated {shot_label}",
-                            details={"shot_id": shot_id, "status": "complete"},
-                        )
-                        return frame
-                    except Exception as e:
-                        logger.error(f"Failed to generate frame {shot_id}: {e}")
-                        await emit_processing_log(
-                            project_id=project_id_str,
-                            level="error",
-                            message=f"Failed to generate {shot_label}: {str(e)[:100]}",
-                            details={"shot_id": shot_id, "status": "failed"},
-                        )
-                        await emit_phase_item_progress(
-                            project_id=project_id_str,
-                            phase="frame_generation",
-                            item_type="frame",
-                            item_id=shot_id,
-                            item_name=shot_label,
-                            current_item=idx,
-                            total_items=total_shots,
-                            status="failed",
-                            prompt_text=_clip_text(prompt_data.get("prompt")),
-                            stream_text=_clip_text(str(e)),
-                        )
-                        return None
+            for idx, prompt_data in enumerate(shot_prompts):
+                characters = tuple(sorted(prompt_data.get("characters", [])))
+                # Find existing group that shares a character with this shot
+                assigned_group: int | None = None
+                for char_id in characters:
+                    if char_id in character_to_group:
+                        assigned_group = character_to_group[char_id]
+                        break
 
-            # Create tasks for all frames
-            tasks = [
-                generate_frame_with_semaphore(idx, prompt_data)
-                for idx, prompt_data in enumerate(shot_prompts)
-            ]
+                if assigned_group is None:
+                    assigned_group = len(groups)
 
-            # Execute all tasks in parallel
-            results = await asyncio.gather(*tasks, return_exceptions=True)
+                # Merge groups if this shot's characters span multiple existing groups
+                for char_id in characters:
+                    if char_id in character_to_group and character_to_group[char_id] != assigned_group:
+                        old_group = character_to_group[char_id]
+                        for item in groups.pop(old_group, []):
+                            groups[assigned_group].append(item)
+                        for cid, gid in list(character_to_group.items()):
+                            if gid == old_group:
+                                character_to_group[cid] = assigned_group
+
+                for char_id in characters:
+                    character_to_group[char_id] = assigned_group
+                groups[assigned_group].append((idx, prompt_data))
+
+            # Execute groups in parallel, serialize shots within each group
+            async def process_group(
+                group_shots: list[tuple[int, dict[str, Any]]],
+            ) -> list[dict[str, Any] | None]:
+                results_in_group: list[dict[str, Any] | None] = []
+                for idx, prompt_data in group_shots:
+                    async with self._parallel_semaphore:
+                        result = await generate_frame(idx, prompt_data)
+                        if result and isinstance(result, dict):
+                            frames_by_shot[result.get("shot_id", "")] = result
+                        results_in_group.append(result)
+                return results_in_group
+
+            group_tasks = [process_group(shots) for shots in groups.values()]
+            group_results = await asyncio.gather(*group_tasks, return_exceptions=True)
+
+            # Flatten results
+            results: list[dict[str, Any] | None | Exception] = []
+            for group_result in group_results:
+                if isinstance(group_result, Exception):
+                    logger.error(f"Frame generation group failed: {group_result}")
+                    results.append(group_result)
+                elif isinstance(group_result, list):
+                    results.extend(group_result)
 
             # Collect successful frames
             frames: list[dict[str, Any]] = []
@@ -2034,6 +2532,27 @@ class Phase4_FrameGeneration(PhaseHandler):  # noqa: N801
                     return url
         return None
 
+    @staticmethod
+    def _get_continuity_anchor(
+        current_idx: int,
+        shot_prompts: list[dict[str, Any]],
+        frames_by_shot: dict[str, dict[str, Any]],
+    ) -> str | None:
+        """Extract the last frame URL of the previous shot for continuity.
+
+        PRD #90: continuity_anchor should be extracted from Phase 3 schema
+        and passed to image generation in Phase 4 for visual consistency
+        between adjacent shots.
+        """
+        if current_idx == 0:
+            return None
+        prev_prompt = shot_prompts[current_idx - 1]
+        prev_shot_id = prev_prompt.get("shot_id", "")
+        prev_frame = frames_by_shot.get(prev_shot_id)
+        if prev_frame:
+            return prev_frame.get("url")
+        return None
+
     async def _generate_frames_batch(
         self,
         shot_prompts: list[dict[str, Any]],
@@ -2088,10 +2607,12 @@ class Phase4_FrameGeneration(PhaseHandler):  # noqa: N801
                 total_items=total_shots,
                 status="complete",
                 prompt_text=_clip_text(
-                    (frame.get("metadata") or {}).get("generation_prompt") or prompt_data.get("prompt")
+                    (frame.get("metadata") or {}).get("generation_prompt")
+                    or prompt_data.get("prompt")
                 ),
                 stream_text=_clip_text(
-                    (frame.get("metadata") or {}).get("generation_prompt") or prompt_data.get("prompt")
+                    (frame.get("metadata") or {}).get("generation_prompt")
+                    or prompt_data.get("prompt")
                 ),
                 output_url=frame.get("url"),
                 thumbnail_url=frame.get("url"),
@@ -2114,15 +2635,17 @@ class Phase4_FrameGeneration(PhaseHandler):  # noqa: N801
         master_script: MasterScript | None,
         project_id: str,
         style_frame_url: str | None = None,
+        continuity_anchor_url: str | None = None,
     ) -> dict[str, Any]:
         # Fast path: skip QC entirely when disabled
-        if not settings.QC_ENABLED:
+        if not self._qc_enabled:
             frame = await self._generate_single_frame(
                 prompt_data,
                 master_script,
                 project_id,
                 None,
                 style_frame_url,
+                continuity_anchor_url,
             )
             metadata = dict(frame.get("metadata") or {})
             metadata["qc_enabled"] = False
@@ -2130,39 +2653,34 @@ class Phase4_FrameGeneration(PhaseHandler):  # noqa: N801
             frame["metadata"] = metadata
             return frame
 
-        # QC path: retry loop with evaluation
-        feedback: str | None = None
-        last_result: dict[str, Any] | None = None
-
-        for _attempt in range(1, self.max_qc_retries + 1):
-            frame = await self._generate_single_frame(
+        # QC path: delegate to shared retry loop
+        # feedback is replaced on each retry (not accumulated) to avoid growing
+        # "Improve: X. Improve: Y. Improve: Z" prompts across iterations.
+        async def _gen(feedback: str | None) -> dict[str, Any]:
+            return await self._generate_single_frame(
                 prompt_data,
                 master_script,
                 project_id,
                 feedback,
                 style_frame_url,
+                continuity_anchor_url,
             )
-            qc = await self._evaluate_frame_qc(frame, prompt_data)
 
-            metadata = dict(frame.get("metadata") or {})
-            metadata["qc_enabled"] = True
-            metadata["qc_score"] = qc["score"]
-            metadata["qc_issues"] = qc["issues"]
-            metadata["qc_suggestions"] = qc["suggestions"]
-            metadata["qc_passed"] = qc["passed"]
-            frame["metadata"] = metadata
-            last_result = frame
+        def _eval(candidate: dict[str, Any]) -> Any:
+            return self._evaluate_frame_qc(candidate, prompt_data)
 
-            if qc["passed"]:
-                return frame
+        def _build_feedback(qc_result: dict[str, Any]) -> str | None:
+            parts = qc_result.get("suggestions", [])[:2] or qc_result.get("issues", [])[:2]
+            return "; ".join(parts) or None
 
-            feedback = "; ".join(qc["suggestions"][:2] or qc["issues"][:2])
-
-        if last_result:
-            shot_id = str(last_result.get("shot_id") or "unknown")
-            score = (last_result.get("metadata") or {}).get("qc_score")
-            raise AIServiceError(f"QC threshold not met for shot {shot_id} (score: {score})")
-        raise AIServiceError("Frame generation failed before QC")
+        shot_id = str(prompt_data.get("shot_id") or "unknown")
+        return await _run_qc_retry_loop(
+            generate_fn=_gen,
+            evaluate_fn=_eval,
+            asset_label=f"shot {shot_id}",
+            max_retries=self.max_qc_retries,
+            feedback_builder=_build_feedback,
+        )
 
     async def _generate_single_frame(
         self,
@@ -2171,6 +2689,7 @@ class Phase4_FrameGeneration(PhaseHandler):  # noqa: N801
         project_id: str,
         qc_feedback: str | None = None,
         style_frame_url: str | None = None,
+        continuity_anchor_url: str | None = None,
     ) -> dict[str, Any]:
         """Generate a single shot frame with image generation."""
         try:
@@ -2183,6 +2702,10 @@ class Phase4_FrameGeneration(PhaseHandler):  # noqa: N801
             if qc_feedback:
                 shot_description = f"{shot_description}. Improve: {qc_feedback}"
 
+            # PRD #90: Use continuity_anchor from previous shot for visual consistency
+            # Prefer continuity_anchor over style_frame for inter-shot coherence
+            reference_url = continuity_anchor_url or style_frame_url
+
             style_guide = master_script.style_guide.model_dump() if master_script else {}
 
             generated = await self.image_service.generate_shot_frame(
@@ -2190,7 +2713,7 @@ class Phase4_FrameGeneration(PhaseHandler):  # noqa: N801
                 style_guide=style_guide,
                 character_refs=character_refs,
                 location_ref=location_ref.get("url") if location_ref else None,
-                style_frame_url=style_frame_url,
+                style_frame_url=reference_url,
             )
 
             # Upload to storage
@@ -2248,14 +2771,16 @@ class Phase4_FrameGeneration(PhaseHandler):  # noqa: N801
             consistency_penalty = 0
             consistency_issues = []
 
-            if character_refs and settings.QC_ENABLED:
+            if character_refs and self._qc_enabled:
                 for char_ref in character_refs:
                     char_url = char_ref.get("url")
                     char_name = char_ref.get("name", "unknown")
                     if char_url:
                         try:
-                            consistency_score = await self.qc_agent.check_character_consistency_with_vision(
-                                char_url, url
+                            consistency_score = (
+                                await self.qc_agent.check_character_consistency_with_vision(
+                                    char_url, url
+                                )
                             )
                             logger.info(
                                 f"Character consistency check for '{char_name}': {consistency_score:.2f}"
@@ -2264,18 +2789,26 @@ class Phase4_FrameGeneration(PhaseHandler):  # noqa: N801
                                 consistency_issues.append(
                                     f"Low consistency with character '{char_name}': {consistency_score:.2f}"
                                 )
-                                consistency_penalty = max(consistency_penalty, (0.6 - consistency_score) * 30)
+                                consistency_penalty = max(
+                                    consistency_penalty, (0.6 - consistency_score) * 30
+                                )
                             elif consistency_score < 0.7:
                                 consistency_issues.append(
                                     f"Moderate consistency with character '{char_name}': {consistency_score:.2f}"
                                 )
-                                consistency_penalty = max(consistency_penalty, (0.7 - consistency_score) * 15)
+                                consistency_penalty = max(
+                                    consistency_penalty, (0.7 - consistency_score) * 15
+                                )
                         except Exception as e:
-                            logger.warning(f"Character consistency check failed for '{char_name}': {e}")
+                            logger.warning(
+                                f"Character consistency check failed for '{char_name}': {e}"
+                            )
 
                 issues.extend(consistency_issues)
                 if consistency_issues:
-                    suggestions.append("Ensure character appearance matches the reference image closely")
+                    suggestions.append(
+                        "Ensure character appearance matches the reference image closely"
+                    )
 
             # Apply consistency penalty to score
             final_score = max(0, base_score - int(consistency_penalty))
@@ -2306,13 +2839,15 @@ class Phase4_FrameGeneration(PhaseHandler):  # noqa: N801
 class Phase5_VideoGeneration(PhaseHandler):  # noqa: N801
     def __init__(self):
         self.qc_agent = QCAgent() if settings.QC_ENABLED else None
+        self._qc_enabled = False
         self.min_qc_score = settings.QC_VIDEO_MIN_SCORE
-        self.max_qc_retries = settings.PIPELINE_MAX_RETRIES
+        self.max_qc_retries = min(2, settings.PIPELINE_MAX_RETRIES)
         self.media_service = MediaPipelineService()
         self._parallel_semaphore = asyncio.Semaphore(settings.PIPELINE_VIDEO_CONCURRENCY)
 
     async def execute(self, project_id: UUID, context: dict[str, Any]) -> PhaseResult:
         try:
+            self._qc_enabled = bool(settings.QC_ENABLED and context.get("qc_required", False))
             frames = context.get("frames", [])
             master_script_data = context.get("master_script")
 
@@ -2329,7 +2864,9 @@ class Phase5_VideoGeneration(PhaseHandler):  # noqa: N801
             total_frames = len(frames)
 
             # Generate all videos in parallel with semaphore limiting
-            async def generate_video_with_semaphore(idx: int, frame: dict[str, Any]) -> tuple[int, dict[str, Any] | None, dict[str, Any] | None]:
+            async def generate_video_with_semaphore(
+                idx: int, frame: dict[str, Any]
+            ) -> tuple[int, dict[str, Any] | None, dict[str, Any] | None]:
                 async with self._parallel_semaphore:
                     shot_id = frame.get("shot_id", "unknown")
                     video_label = f"Video {idx + 1} of {total_frames}"
@@ -2422,10 +2959,7 @@ class Phase5_VideoGeneration(PhaseHandler):  # noqa: N801
                         return (idx, None, failed_shot)
 
             # Create tasks for all videos
-            tasks = [
-                generate_video_with_semaphore(idx, frame)
-                for idx, frame in enumerate(frames)
-            ]
+            tasks = [generate_video_with_semaphore(idx, frame) for idx, frame in enumerate(frames)]
 
             # Execute all tasks in parallel
             results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -2505,20 +3039,31 @@ class Phase5_VideoGeneration(PhaseHandler):  # noqa: N801
         duration = float(frame["metadata"].get("duration") or 0)
         shot_id = str(frame.get("shot_id") or "shot")
 
+        start_frame_url = frame.get("url")
+        if not start_frame_url:
+            raise AIServiceError(
+                f"Cannot generate video clip for shot {shot_id}: "
+                "start frame URL is None"
+            )
+
         prompt = str(frame.get("prompt") or "")
         if qc_feedback:
             prompt = f"{prompt}. Improve motion and composition: {qc_feedback}"
 
+        # Issue 55: avoid sending static shots to the expensive Veo3 API.
+        # Use the Ken Burns FFmpeg fallback for shots with no camera movement.
+        video_mode = "static_with_ken_burns" if is_static else "animated"
         generated = await self.media_service.generate_video_clip(
             prompt=prompt,
             duration_seconds=duration,
-            start_frame_url=frame.get("url"),
+            start_frame_url=start_frame_url,
             shot_id=shot_id,
+            mode=video_mode,
         )
 
         file_ext = generated.extension if generated.extension else "mp4"
         filename = f"{_sanitize_component(shot_id, 'shot')}.{_sanitize_component(file_ext, 'mp4')}"
-        relative_path, file_size = _write_binary_artifact(
+        relative_path, file_size = await _write_binary_artifact(
             project_id,
             "video_clips",
             filename,
@@ -2548,7 +3093,7 @@ class Phase5_VideoGeneration(PhaseHandler):  # noqa: N801
         project_id: str,
     ) -> dict[str, Any]:
         # Fast path: skip QC entirely when disabled
-        if not settings.QC_ENABLED:
+        if not self._qc_enabled:
             clip = await self._generate_video_clip(frame, master_script, project_id, None)
             metadata = dict(clip.get("metadata") or {})
             metadata["qc_enabled"] = False
@@ -2556,31 +3101,20 @@ class Phase5_VideoGeneration(PhaseHandler):  # noqa: N801
             clip["metadata"] = metadata
             return clip
 
-        # QC path: retry loop with evaluation
-        feedback: str | None = None
-        last_result: dict[str, Any] | None = None
+        # QC path: delegate to shared retry loop
+        async def _gen(feedback: str | None) -> dict[str, Any]:
+            return await self._generate_video_clip(frame, master_script, project_id, feedback)
 
-        for _attempt in range(1, self.max_qc_retries + 1):
-            clip = await self._generate_video_clip(frame, master_script, project_id, feedback)
-            qc = await self._evaluate_video_qc(clip, frame)
-
-            metadata = dict(clip.get("metadata") or {})
-            metadata["qc_enabled"] = True
-            metadata["qc_score"] = qc["score"]
-            metadata["qc_issues"] = qc["issues"]
-            metadata["qc_suggestions"] = qc["suggestions"]
-            metadata["qc_passed"] = qc["passed"]
-            clip["metadata"] = metadata
-            last_result = clip
-
-            if qc["passed"]:
-                return clip
-
-            feedback = "; ".join(qc["suggestions"][:2] or qc["issues"][:2])
+        def _eval(candidate: dict[str, Any]) -> Any:
+            return self._evaluate_video_qc(candidate, frame)
 
         shot_id = str(frame.get("shot_id") or "unknown")
-        score = (last_result or {}).get("metadata", {}).get("qc_score")
-        raise AIServiceError(f"QC threshold not met for video shot {shot_id} (score: {score})")
+        return await _run_qc_retry_loop(
+            generate_fn=_gen,
+            evaluate_fn=_eval,
+            asset_label=f"video shot {shot_id}",
+            max_retries=self.max_qc_retries,
+        )
 
     async def _evaluate_video_qc(
         self,
@@ -2633,6 +3167,62 @@ class Phase6_AudioProduction(PhaseHandler):  # noqa: N801
     def __init__(self):
         self.media_service = MediaPipelineService()
         self._audio_semaphore = asyncio.Semaphore(settings.PIPELINE_AUDIO_CONCURRENCY)
+
+    async def _run_audio_jobs(
+        self,
+        video_clips: list[dict[str, Any]],
+        master_script: MasterScript | None,
+        project_id_str: str,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any] | None, list[dict[str, Any]]]:
+        """Run dialogue, music, and SFX generation concurrently.
+
+        Dialogue is treated as a critical job: if it fails all sibling tasks
+        are cancelled and the exception is re-raised so that the phase can
+        return a failure result.  Music and SFX failures are non-fatal —
+        those jobs are allowed to fail gracefully.
+        """
+        dialogue_task = asyncio.create_task(
+            self._generate_dialogue(video_clips, master_script, project_id_str)
+        )
+        music_task = asyncio.create_task(self._generate_music(master_script, project_id_str))
+        sfx_task = asyncio.create_task(
+            self._generate_sfx(video_clips, master_script, project_id_str)
+        )
+
+        try:
+            dialogue_result = await asyncio.shield(dialogue_task)
+        except Exception as exc:
+            # Dialogue failed — cancel sibling tasks and propagate.
+            music_task.cancel()
+            sfx_task.cancel()
+            # Await cancellations so the tasks are fully cleaned up.
+            await asyncio.gather(music_task, sfx_task, return_exceptions=True)
+            raise exc
+
+        # Dialogue succeeded — wait for optional jobs, tolerating failures.
+        music_result_raw, sfx_result_raw = await asyncio.gather(
+            music_task, sfx_task, return_exceptions=True
+        )
+
+        if isinstance(music_result_raw, BaseException):
+            logger.warning(
+                "Music generation failed, skipping background music",
+                exc_info=music_result_raw,
+            )
+            music_asset: dict[str, Any] | None = None
+        else:
+            music_asset = music_result_raw
+
+        if isinstance(sfx_result_raw, BaseException):
+            logger.warning(
+                "SFX generation failed, using empty SFX tracks",
+                exc_info=sfx_result_raw,
+            )
+            sfx_assets: list[dict[str, Any]] = []
+        else:
+            sfx_assets = sfx_result_raw
+
+        return (dialogue_result, music_asset, sfx_assets)
 
     async def execute(self, project_id: UUID, context: dict[str, Any]) -> PhaseResult:
         try:
@@ -2692,26 +3282,15 @@ class Phase6_AudioProduction(PhaseHandler):  # noqa: N801
                     stream_text=_clip_text("Creating per-shot sound effects and ambience"),
                 ),
             )
-            try:
-                async with asyncio.TaskGroup() as task_group:
-                    dialogue_task = task_group.create_task(
-                        self._generate_dialogue(video_clips, master_script, project_id_str)
-                    )
-                    music_task = task_group.create_task(
-                        self._generate_music(master_script, project_id_str)
-                    )
-                    sfx_task = task_group.create_task(
-                        self._generate_sfx(video_clips, master_script, project_id_str)
-                    )
-            except* Exception as exc_group:
-                raise exc_group.exceptions[0]
+            dialogue_assets, music_asset, sfx_assets = await self._run_audio_jobs(
+                video_clips,
+                master_script,
+                project_id_str,
+            )
 
-            dialogue_assets = dialogue_task.result()
             audio_assets["dialogue"] = dialogue_assets
-            music_asset = music_task.result()
             if music_asset:
                 audio_assets["music"].append(music_asset)
-            sfx_assets = sfx_task.result()
             audio_assets["sfx"].extend(sfx_assets)
             await asyncio.gather(
                 emit_phase_item_progress(
@@ -2783,23 +3362,31 @@ class Phase6_AudioProduction(PhaseHandler):  # noqa: N801
             return dialogue_assets
 
         shot_lookup = {shot.shot_id: shot for shot in master_script.shots}
+        char_lookup = master_script.characters  # dict[str, CharacterDefinition]
 
         async def generate_line(shot_id: str, idx: int, line: Any) -> dict[str, Any]:
             async with self._audio_semaphore:
                 char_id = _sanitize_component(str(line.character_id), "character")
                 shot_label = _sanitize_component(shot_id, "shot")
+                # Issue 51: use the character's tts_voice_id from their VoiceProfile
+                # if available, otherwise fall back to the global setting.
+                char_def = char_lookup.get(str(line.character_id))
+                char_voice_id: str | None = None
+                if char_def and char_def.voice_profile:
+                    char_voice_id = char_def.voice_profile.tts_voice_id
                 generated = await self.media_service.generate_dialogue(
                     text=line.line,
                     shot_id=shot_id,
                     character_id=str(line.character_id),
                     emotion=line.emotion,
                     delivery_note=line.delivery_note,
+                    voice=char_voice_id,
                 )
                 audio_name = (
                     f"dialogue_{shot_label}_{char_id}_{idx + 1}."
                     f"{_sanitize_component(generated.extension, 'mp3')}"
                 )
-                relative_path, file_size = _write_binary_artifact(
+                relative_path, file_size = await _write_binary_artifact(
                     project_id,
                     "audio",
                     audio_name,
@@ -2842,33 +3429,79 @@ class Phase6_AudioProduction(PhaseHandler):  # noqa: N801
         if not master_script:
             return None
 
-        async with self._audio_semaphore:
-            music_spec = master_script.style_guide.music_spec
-            generated = await self.media_service.generate_music(
-                genre=music_spec.genre,
-                tempo_range=music_spec.tempo_range,
-                emotional_arc=music_spec.emotional_arc,
-            )
+        music_spec = master_script.style_guide.music_spec
+        target_duration = master_script.metadata.target_duration or 60.0
+        # PRD #88: Generate act-based music segments instead of a single track.
+        # Divide the target duration into 3 acts (setup, confrontation, resolution).
+        act_durations = [
+            target_duration * 0.25,  # Act 1: setup
+            target_duration * 0.50,  # Act 2: confrontation (longest)
+            target_duration * 0.25,  # Act 3: resolution
+        ]
+        act_emotional_labels = [
+            "setup_intro",
+            "confrontation_tension",
+            "resolution_release",
+        ]
 
-            relative_path, file_size = _write_binary_artifact(
-                project_id,
-                "audio",
-                f"background_music.{_sanitize_component(generated.extension, 'mp3')}",
-                generated.bytes_data,
-            )
-        return {
-            "type": AssetType.audio_music.value,
-            "url": relative_path,
-            "storage_path": relative_path,
-            "file_size": file_size,
-            "metadata": {
-                "genre": music_spec.genre,
-                "tempo_range": music_spec.tempo_range,
-                "emotional_arc": music_spec.emotional_arc,
-                "provider": generated.provider,
-                **generated.metadata,
-            },
-        }
+        async def generate_act_segment(act_idx: int) -> dict[str, Any]:
+            async with self._audio_semaphore:
+                act_emotion = act_emotional_labels[act_idx]
+                # Build an emotional arc string for this specific act segment
+                segment_arc = f"{act_emotion} ({music_spec.emotional_arc or 'neutral'})"
+                generated = await self.media_service.generate_music(
+                    genre=music_spec.genre,
+                    tempo_range=music_spec.tempo_range,
+                    emotional_arc=segment_arc,
+                    # PRD #88: Pass act duration so the provider generates a
+                    # track long enough to cover the act (clamped to 60-90s).
+                    duration_seconds=act_durations[act_idx],
+                )
+
+                relative_path, file_size = await _write_binary_artifact(
+                    project_id,
+                    "audio",
+                    f"music_act_{act_idx + 1}.{_sanitize_component(generated.extension, 'mp3')}",
+                    generated.bytes_data,
+                )
+                return {
+                    "type": AssetType.audio_music.value,
+                    "url": relative_path,
+                    "storage_path": relative_path,
+                    "file_size": file_size,
+                    "act_index": act_idx,
+                    "act_duration": act_durations[act_idx],
+                    "metadata": {
+                        "genre": music_spec.genre,
+                        "tempo_range": music_spec.tempo_range,
+                        "emotional_arc": segment_arc,
+                        "act_label": act_emotion,
+                        "provider": generated.provider,
+                        **generated.metadata,
+                    },
+                }
+
+        # Generate all act segments in parallel
+        segment_tasks = [generate_act_segment(i) for i in range(3)]
+        segments = await asyncio.gather(*segment_tasks, return_exceptions=True)
+
+        # Filter out failures and return the first successful segment as primary
+        # (all segments are stored and available; assembly will concatenate them)
+        successful: list[dict[str, Any]] = []
+        for seg in segments:
+            if isinstance(seg, dict):
+                successful.append(seg)
+            elif isinstance(seg, Exception):
+                logger.warning(f"Music act segment generation failed: {seg}")
+
+        if not successful:
+            return None
+
+        # Return primary segment with info about all segments
+        primary = successful[0]
+        primary["metadata"]["total_segments"] = len(successful)
+        primary["metadata"]["segment_urls"] = [s["url"] for s in successful]
+        return primary
 
     async def _generate_sfx(
         self,
@@ -2894,7 +3527,7 @@ class Phase6_AudioProduction(PhaseHandler):  # noqa: N801
                     volume=sfx.volume,
                     shot_id=shot_id,
                 )
-                relative_path, file_size = _write_binary_artifact(
+                relative_path, file_size = await _write_binary_artifact(
                     project_id,
                     "audio",
                     file_name.replace(
@@ -2969,7 +3602,9 @@ class Phase7_AssemblyExport(PhaseHandler):  # noqa: N801
                 current_item=0,
                 total_items=3,
                 status="generating",
-                stream_text=_clip_text(f"Combining {len(video_clips)} video clips into a master timeline"),
+                stream_text=_clip_text(
+                    f"Combining {len(video_clips)} video clips into a master timeline"
+                ),
             )
             assembled_video = await self._assemble_video(
                 video_clips,
@@ -3108,7 +3743,7 @@ class Phase7_AssemblyExport(PhaseHandler):  # noqa: N801
             ),
         )
 
-        relative_path, file_size = _write_binary_artifact(
+        relative_path, file_size = await _write_binary_artifact(
             project_id,
             "exports",
             f"assembled_video.{_sanitize_component(generated.extension, 'mp4')}",
@@ -3154,7 +3789,7 @@ class Phase7_AssemblyExport(PhaseHandler):  # noqa: N801
             options={"lut": lut or {}},
         )
 
-        relative_path, file_size = _write_binary_artifact(
+        relative_path, file_size = await _write_binary_artifact(
             project_id,
             "exports",
             f"color_graded_video.{_sanitize_component(generated.extension, 'mp4')}",
@@ -3203,7 +3838,7 @@ class Phase7_AssemblyExport(PhaseHandler):  # noqa: N801
             },
         )
 
-        relative_path, file_size = _write_binary_artifact(
+        relative_path, file_size = await _write_binary_artifact(
             project_id,
             "exports",
             f"final_export.{_sanitize_component(generated.extension, 'mp4')}",

@@ -72,7 +72,7 @@ export const usePipelineChatStore = create<PipelineChatState>()(
               entries: [
                 ...state.entries,
                 {
-                  id: `text-${entry.artifactId}-${Date.now()}`,
+                  id: `text-${entry.artifactId}-${crypto.randomUUID()}`,
                   type: 'text_stream' as const,
                   phase: entry.phase,
                   content: entry.content,
@@ -131,7 +131,7 @@ export const usePipelineChatStore = create<PipelineChatState>()(
           entries: [
             ...state.entries,
             {
-              id: `phase-${phase}-${Date.now()}`,
+              id: `phase-${phase}-${crypto.randomUUID()}`,
               type: 'phase_status' as const,
               phase,
               content: status,
@@ -146,7 +146,7 @@ export const usePipelineChatStore = create<PipelineChatState>()(
           entries: [
             ...state.entries,
             {
-              id: `stage-${data.completed}-${Date.now()}`,
+              id: `stage-${data.completed}-${crypto.randomUUID()}`,
               type: 'stage_complete' as const,
               phase: data.completed,
               content: `Stage '${data.completed}' completed`,

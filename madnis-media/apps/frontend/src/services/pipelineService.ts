@@ -1,10 +1,6 @@
 import { api, unwrapResponseData } from './api'
 import { PipelineStatus, PipelinePhase } from '@madnis-media/shared'
 
-function unwrapPipelinePayload<T extends Record<string, unknown>>(payload: unknown): T {
-  return unwrapResponseData(payload as T | { data: T })
-}
-
 export interface PipelineResponse {
   project_id: string
   status: PipelineStatus
@@ -14,11 +10,18 @@ export interface PipelineResponse {
   checkpoint_required?: string | null
   error_message?: string | null
   live_generations?: LiveGenerationContract[]
+  current_stage?: string | null
+  completed_stages?: string[]
+  scope?: Partial<PipelineScopeContract> | null
+  status_revision?: number
 }
 
 export interface LiveGenerationContract {
   key: string
   phase: string
+  run_id?: string | null
+  node_id?: string | null
+  sequence?: number | null
   item_type: string
   item_id: string
   item_name: string
@@ -35,6 +38,18 @@ export interface LiveGenerationContract {
   shot_index?: number | null
   total_shots?: number | null
   label?: string | null
+  visibility?: 'default' | 'debug' | null
+}
+
+export interface PipelineScopeContract {
+  target_stage: string
+  skip_audio: boolean
+  aspect_ratio: string
+  resolution: string
+  frame_rate: number
+  target_duration: number | null
+  qc_required: boolean
+  require_approval: boolean
 }
 
 export interface DashboardData {
@@ -98,6 +113,8 @@ interface RegenerateResponse {
   pipeline: PipelineResponse
 }
 
+export type PipelineCheckpointAction = 'approve' | 'reject'
+
 export interface PromptContract {
   id: string
   shot_id: string
@@ -118,32 +135,69 @@ interface PromptListResponse {
   total: number
 }
 
+function unwrapPipelineMutation(payload: unknown): PipelineResponse {
+  const data = unwrapResponseData<{ pipeline?: PipelineResponse }>(payload)
+  if (!data.pipeline) {
+    throw new Error('Missing pipeline payload')
+  }
+  return data.pipeline
+}
+
+function toStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return []
+  }
+  return value.map(String)
+}
+
+function optionalString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value : undefined
+}
+
+export function normalizePipelineScope(scope: unknown): PipelineScopeContract | null {
+  if (!scope || typeof scope !== 'object' || Array.isArray(scope)) {
+    return null
+  }
+
+  const source = scope as Record<string, unknown>
+  if (Object.keys(source).length === 0) {
+    return null
+  }
+
+  const targetDuration = source.target_duration
+  const frameRate = Number(source.frame_rate ?? 24)
+
+  return {
+    target_stage: String(source.target_stage ?? 'assembly'),
+    skip_audio: Boolean(source.skip_audio),
+    aspect_ratio: String(source.aspect_ratio ?? '16:9'),
+    resolution: String(source.resolution ?? source.target_resolution ?? '1080p'),
+    frame_rate: Number.isFinite(frameRate) ? frameRate : 24,
+    target_duration:
+      targetDuration == null || targetDuration === ''
+        ? null
+        : Number.isFinite(Number(targetDuration))
+          ? Number(targetDuration)
+          : null,
+    qc_required: Boolean(source.qc_required),
+    require_approval: Boolean(source.require_approval),
+  }
+}
+
 export const pipelineService = {
   async startPipeline(projectId: string): Promise<PipelineResponse> {
     const res = await api.post<unknown>(`/projects/${projectId}/pipeline/start`)
-    const payload = unwrapPipelinePayload<{ pipeline?: PipelineResponse }>(res)
-    if (!payload.pipeline) {
-      throw new Error('Missing pipeline payload')
-    }
-    return payload.pipeline
+    return unwrapPipelineMutation(res)
   },
 
   async pausePipeline(projectId: string): Promise<PipelineResponse> {
     const res = await api.post<unknown>(`/projects/${projectId}/pipeline/pause`)
-    const payload = unwrapPipelinePayload<{ pipeline?: PipelineResponse }>(res)
-    if (!payload.pipeline) {
-      throw new Error('Missing pipeline payload')
-    }
-    return payload.pipeline
+    return unwrapPipelineMutation(res)
   },
 
   async resumePipeline(projectId: string): Promise<PipelineResponse> {
     const res = await api.post<unknown>(`/projects/${projectId}/pipeline/resume`)
-    const payload = unwrapPipelinePayload<{ pipeline?: PipelineResponse }>(res)
-    if (!payload.pipeline) {
-      throw new Error('Missing pipeline payload')
-    }
-    return payload.pipeline
+    return unwrapPipelineMutation(res)
   },
 
   async getPipelineStatus(projectId: string): Promise<PipelineResponse> {
@@ -152,11 +206,7 @@ export const pipelineService = {
 
   async retryPhase(projectId: string, phase: PipelinePhase): Promise<PipelineResponse> {
     const res = await api.post<unknown>(`/projects/${projectId}/pipeline/retry`, { phase })
-    const payload = unwrapPipelinePayload<{ pipeline?: PipelineResponse }>(res)
-    if (!payload.pipeline) {
-      throw new Error('Missing pipeline payload')
-    }
-    return payload.pipeline
+    return unwrapPipelineMutation(res)
   },
 
   async approveBrief(projectId: string): Promise<BriefApprovalResponse> {
@@ -164,7 +214,7 @@ export const pipelineService = {
       `/projects/${projectId}/pipeline/brief/approve`,
       {}
     )
-    const payload = unwrapPipelinePayload<{
+    const payload = unwrapResponseData<{
       approved: boolean
       notes?: string
       pipeline: PipelineResponse
@@ -182,7 +232,7 @@ export const pipelineService = {
       edit_instructions: editInstructions || 'Please revise the creative brief.',
       specific_sections: specificSections,
     })
-    const payload = unwrapPipelinePayload<{
+    const payload = unwrapResponseData<{
       edit_instructions: string
       specific_sections?: string[]
       pipeline: PipelineResponse
@@ -197,7 +247,7 @@ export const pipelineService = {
     const res = await api.post<unknown>(`/projects/${projectId}/pipeline/assets/approve`, {
       asset_ids: assetIds 
     })
-    const payload = unwrapPipelinePayload<{
+    const payload = unwrapResponseData<{
       approved: boolean
       notes?: string
       pipeline: PipelineResponse
@@ -214,7 +264,7 @@ export const pipelineService = {
       asset_ids: assetIds,
       feedback 
     })
-    const payload = unwrapPipelinePayload<{
+    const payload = unwrapResponseData<{
       message?: string
       asset_ids: string[]
       pipeline: PipelineResponse
@@ -224,6 +274,69 @@ export const pipelineService = {
       asset_ids: payload.asset_ids,
       pipeline: payload.pipeline,
     }
+  },
+
+  async resolveCheckpointAction(
+    projectId: string,
+    checkpointPhase: PipelinePhase,
+    action: PipelineCheckpointAction,
+    data?: Record<string, unknown>
+  ): Promise<PipelineResponse> {
+    if (checkpointPhase === PipelinePhase.IDEATION) {
+      if (action === 'approve') {
+        return this.approveBrief(projectId).then((result) => result.pipeline)
+      }
+
+      return this.requestBriefEdits(
+        projectId,
+        optionalString(data?.edit_instructions) || 'Please revise the brief based on feedback.',
+        toStringList(data?.specific_sections)
+      )
+    }
+
+    if (checkpointPhase === PipelinePhase.SCRIPT_GENERATION) {
+      if (action === 'approve') {
+        return this.resumePipeline(projectId)
+      }
+
+      return this.retryPhase(projectId, PipelinePhase.SCRIPT_GENERATION)
+    }
+
+    if (action === 'approve') {
+      return this.approveAssets(projectId, toStringList(data?.asset_ids)).then(
+        (result) => result.pipeline
+      )
+    }
+
+    return this.regenerateAssets(
+      projectId,
+      toStringList(data?.asset_ids),
+      optionalString(data?.feedback) || optionalString(data?.reason) || ''
+    ).then((result) => result.pipeline)
+  },
+
+  async requestBriefEdits(
+    projectId: string,
+    editInstructions: string,
+    specificSections: string[] = []
+  ): Promise<PipelineResponse> {
+    const res = await api.patch<unknown>(`/projects/${projectId}/pipeline/brief`, {
+      edit_instructions: editInstructions,
+      specific_sections: specificSections,
+    })
+    return unwrapPipelineMutation(res)
+  },
+
+  async continueStage(projectId: string): Promise<PipelineResponse> {
+    const res = await api.post<unknown>(`/projects/${projectId}/pipeline/continue-stage`)
+    return unwrapPipelineMutation(res)
+  },
+
+  async extendScope(projectId: string, targetStage: string): Promise<PipelineResponse> {
+    const res = await api.post<unknown>(`/projects/${projectId}/pipeline/extend-scope`, {
+      target_stage: targetStage,
+    })
+    return unwrapPipelineMutation(res)
   },
 
   async getDashboardData(projectId: string): Promise<DashboardData> {

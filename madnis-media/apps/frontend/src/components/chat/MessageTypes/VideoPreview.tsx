@@ -79,7 +79,7 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
   }
 
   const handleSeek = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!videoRef.current || !duration) return
+    if (!videoRef.current || !duration || !Number.isFinite(duration)) return
     const rect = e.currentTarget.getBoundingClientRect()
     const percent = (e.clientX - rect.left) / rect.width
     videoRef.current.currentTime = percent * duration

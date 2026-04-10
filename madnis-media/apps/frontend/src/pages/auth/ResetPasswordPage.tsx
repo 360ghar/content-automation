@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { Lock, Eye, EyeOff, CheckCircle } from 'lucide-react'
 import { useAuthStore } from '../../stores/authStore'
 import { authService } from '../../services/authService'
+import { supabase } from '../../lib/supabase'
 import { Button } from '../../components/ui/Button'
 import { Input } from '../../components/ui/Input'
 
@@ -13,18 +14,35 @@ const ResetPasswordPage: React.FC = () => {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [errors, setErrors] = useState<{ password?: string; confirmPassword?: string }>()
   const [success, setSuccess] = useState(false)
+  const [sessionReady, setSessionReady] = useState(false)
+  const [sessionError, setSessionError] = useState<string | null>(null)
 
   const { isLoading, error, setError, setErrorCode, setLoading } = useAuthStore()
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
 
-  const token = searchParams.get('token')
-
   useEffect(() => {
-    if (!token) {
-      navigate('/forgot-password')
+    const code = searchParams.get('code')
+    if (code) {
+      // PKCE flow: exchange the code for a session
+      supabase.auth.exchangeCodeForSession(code).then(({ error }) => {
+        if (error) {
+          setSessionError(error.message || 'Failed to establish session. Please request a new password reset link.')
+        } else {
+          setSessionReady(true)
+        }
+      })
+    } else {
+      // Implicit flow or already authenticated via hash fragment
+      supabase.auth.getSession().then(({ data: { session } }) => {
+        if (session) {
+          setSessionReady(true)
+        } else {
+          setSessionError('No active session found. Please request a new password reset link.')
+        }
+      })
     }
-  }, [token, navigate])
+  }, [searchParams, navigate])
 
   const validateForm = () => {
     const newErrors: typeof errors = {}
@@ -53,12 +71,8 @@ const ResetPasswordPage: React.FC = () => {
     if (!validateForm()) return
 
     try {
-      if (!token) {
-        throw new Error('Missing reset token')
-      }
-
       setLoading(true)
-      await authService.updatePassword(token, password)
+      await authService.updatePassword(password)
       setSuccess(true)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to reset password')
@@ -67,7 +81,26 @@ const ResetPasswordPage: React.FC = () => {
     }
   }
 
-  if (!token) {
+  if (!sessionReady) {
+    if (sessionError) {
+      return (
+        <div className="w-full max-w-md mx-auto text-center">
+          <div className="mb-8 text-center">
+            <h1 className="text-2xl font-bold text-neutral-800 dark:text-neutral-100 mb-2">
+              Session expired
+            </h1>
+            <p className="text-neutral-500 dark:text-neutral-400">
+              {sessionError}
+            </p>
+          </div>
+          <Link to="/forgot-password">
+            <Button variant="primary" size="lg">
+              Request new link
+            </Button>
+          </Link>
+        </div>
+      )
+    }
     return null
   }
 

@@ -8,6 +8,7 @@ export default defineConfig({
     alias: {
       '@': path.resolve(__dirname, './src'),
       '@madnis-media/shared': path.resolve(__dirname, '../../packages/shared/src'),
+      '@madnis-media/contracts': path.resolve(__dirname, '../../packages/contracts/src'),
     },
   },
   server: {

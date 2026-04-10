@@ -21,8 +21,8 @@ logger = logging.getLogger(__name__)
 
 
 class MessageCreate(BaseModel):
-    content: str | None = None
-    message: str | None = None
+    content: str | None = Field(default=None, max_length=50_000)
+    message: str | None = Field(default=None, max_length=50_000)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -269,6 +269,7 @@ async def send_message_stream(
                 "project_id": str(project_id),
                 "role": "assistant",
                 "content": ai_response["content"],
+                "metadata": ai_response.get("metadata", {}),
                 "created_at": ai_response["created_at"].isoformat()
                 if isinstance(ai_response["created_at"], datetime)
                 else str(ai_response["created_at"]),

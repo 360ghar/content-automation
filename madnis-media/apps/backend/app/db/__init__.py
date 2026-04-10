@@ -1,3 +1,15 @@
+from app.db.protocols import (
+    ActivityLogRepo,
+    AssetRepo,
+    BundleStoreWithQuarantine,
+    ExportRepo,
+    GenerationAttemptRepo,
+    PipelineAuditRepo,
+    PipelinePromptRepo,
+    ProjectRepo,
+    PromptVersionRepo,
+    ShotRepo,
+)
 from app.db.repository import (
     ActivityLogRepository,
     AssetRepository,
@@ -11,6 +23,7 @@ from app.db.repository import (
     PromptVersionRepository,
     ShotRepository,
     UserRepository,
+    clear_repository_overrides,
     get_activity_log_repository,
     get_asset_repository,
     get_chat_repository,
@@ -22,17 +35,30 @@ from app.db.repository import (
     get_prompt_version_repository,
     get_shot_repository,
     get_user_repository,
+    register_repository_override,
 )
 from app.db.supabase import (
     SupabaseClient,
-    get_current_user,
-    get_current_user_id,
+    clear_supabase_overrides,
     get_supabase,
     get_supabase_admin,
+    register_supabase_override,
     supabase_client,
 )
 
 __all__ = [
+    # Protocol interfaces
+    "ActivityLogRepo",
+    "AssetRepo",
+    "BundleStoreWithQuarantine",
+    "ExportRepo",
+    "GenerationAttemptRepo",
+    "PipelineAuditRepo",
+    "PipelinePromptRepo",
+    "ProjectRepo",
+    "PromptVersionRepo",
+    "ShotRepo",
+    # Concrete repository classes
     "ActivityLogRepository",
     "AssetRepository",
     "BaseRepository",
@@ -46,6 +72,7 @@ __all__ = [
     "ShotRepository",
     "SupabaseClient",
     "UserRepository",
+    # Factory functions
     "get_activity_log_repository",
     "get_asset_repository",
     "get_chat_repository",
@@ -54,12 +81,15 @@ __all__ = [
     "get_pipeline_audit_repository",
     "get_pipeline_prompt_repository",
     "get_prompt_version_repository",
-    "get_current_user",
-    "get_current_user_id",
     "get_project_repository",
     "get_shot_repository",
     "get_supabase",
     "get_supabase_admin",
     "get_user_repository",
     "supabase_client",
+    # Override registration
+    "clear_repository_overrides",
+    "clear_supabase_overrides",
+    "register_repository_override",
+    "register_supabase_override",
 ]

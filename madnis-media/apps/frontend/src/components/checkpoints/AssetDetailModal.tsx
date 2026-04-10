@@ -1,10 +1,11 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { cn } from '../../lib/utils'
 import { Button } from '../ui/Button'
 import { Badge } from '../ui/Badge'
 import { Textarea } from '../ui/Textarea'
 import { AssetStatusBadge } from '../assets/AssetStatusBadge'
+import { useClipboard } from '../../hooks/useClipboard'
 import {
   X,
   Check,
@@ -46,17 +47,11 @@ const AssetDetailModal: React.FC<AssetDetailModalProps> = ({
   const [feedback, setFeedback] = useState('')
   const [editedPrompt, setEditedPrompt] = useState(asset.prompt || '')
   const [showQcBreakdown, setShowQcBreakdown] = useState(false)
-  const [copied, setCopied] = useState(false)
+  const { copy, copied } = useClipboard()
 
-  const handleCopyPrompt = async () => {
-    try {
-      await navigator.clipboard.writeText(asset.prompt || '')
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    } catch {
-      console.error('Failed to copy prompt')
-    }
-  }
+  useEffect(() => {
+    setEditedPrompt(asset?.prompt || '')
+  }, [asset?.id, asset?.prompt])
 
   const handleDownload = async (url: string, filename: string) => {
     try {
@@ -290,7 +285,7 @@ const AssetDetailModal: React.FC<AssetDetailModalProps> = ({
                       <Button
                         variant="ghost"
                         size="sm"
-                        onClick={handleCopyPrompt}
+                        onClick={() => copy(asset.prompt || '')}
                         className="h-6 w-6 p-0"
                         aria-label="Copy prompt"
                       >

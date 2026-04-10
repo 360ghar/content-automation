@@ -8,6 +8,7 @@ import { Skeleton } from '../ui/Skeleton'
 
 interface AssetsTabProps {
   assets: Asset[]
+  loading?: boolean
   onViewDetails?: (asset: Asset) => void
   onEdit?: (asset: Asset) => void
   onRegenerate?: (asset: Asset) => void
@@ -16,6 +17,7 @@ interface AssetsTabProps {
 
 const AssetsTab: React.FC<AssetsTabProps> = ({
   assets,
+  loading = false,
   onViewDetails,
   onEdit,
   onRegenerate,
@@ -24,17 +26,42 @@ const AssetsTab: React.FC<AssetsTabProps> = ({
   const typeLabels: Record<AssetType, string> = {
     style_frame: 'Style Frames',
     character_ref: 'Character References',
+    character_reference: 'Character References',
     location_ref: 'Location References',
     start_frame: 'Start Frames',
   }
 
+  // Normalize character_reference -> character_ref so both DB values group together.
+  const normalizeType = (type: AssetType): AssetType =>
+    type === 'character_reference' ? 'character_ref' : type
+
   const groupedAssets = assets.reduce((acc, asset) => {
-    if (!acc[asset.type]) acc[asset.type] = []
-    acc[asset.type].push(asset)
+    const key = normalizeType(asset.type)
+    if (!acc[key]) acc[key] = []
+    acc[key].push(asset)
     return acc
   }, {} as Record<AssetType, Asset[]>)
 
   const typeOrder: AssetType[] = ['style_frame', 'character_ref', 'location_ref', 'start_frame']
+
+  if (loading && assets.length === 0) {
+    return (
+      <div className={cn('space-y-6', className)}>
+        <div>
+          <Skeleton className="h-5 w-32 mb-3" />
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+            {Array.from({ length: 6 }, (_, i) => (
+              <Card key={i} className="p-2">
+                <Skeleton className="aspect-video w-full rounded-lg mb-2" />
+                <Skeleton className="h-4 w-3/4 mb-1" />
+                <Skeleton className="h-3 w-1/2" />
+              </Card>
+            ))}
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className={cn('space-y-6', className)}>
@@ -102,30 +129,34 @@ const AssetsTab: React.FC<AssetsTabProps> = ({
                         {asset.status}
                       </Badge>
                     </div>
-                    {!asset.isPlaceholder && (
+                    {!asset.isPlaceholder && (onEdit || onRegenerate) && (
                       <div className="flex gap-1 mt-2">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            onEdit?.(asset)
-                          }}
-                          className="flex-1 text-xs"
-                        >
-                          Edit
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            onRegenerate?.(asset)
-                          }}
-                          className="flex-1 text-xs"
-                        >
-                          Regen
-                        </Button>
+                        {onEdit && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              onEdit(asset)
+                            }}
+                            className="flex-1 text-xs"
+                          >
+                            Edit
+                          </Button>
+                        )}
+                        {onRegenerate && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              onRegenerate(asset)
+                            }}
+                            className="flex-1 text-xs"
+                          >
+                            Regen
+                          </Button>
+                        )}
                       </div>
                     )}
                   </div>

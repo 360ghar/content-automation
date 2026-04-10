@@ -13,6 +13,7 @@ from app.core.exceptions import (
     AuthenticationError,
     InvalidCredentialsError,
     PermissionDeniedError,
+    ResetTokenExpiredError,
 )
 from app.db import SupabaseClient, UserRepository, get_supabase, get_user_repository
 from app.models import UserPreferences
@@ -86,6 +87,40 @@ class MessageResponse(BaseModel):
     message: str
 
 
+def _resolve_session_expiry(session_data: dict[str, Any]) -> tuple[int, int]:
+    expires_in_raw = session_data.get("expires_in")
+    try:
+        expires_in = int(expires_in_raw) if expires_in_raw is not None else 1800
+    except (TypeError, ValueError):
+        expires_in = 1800
+
+    expires_at_raw = session_data.get("expires_at")
+    try:
+        expires_at = int(expires_at_raw) if expires_at_raw is not None else 0
+    except (TypeError, ValueError):
+        expires_at = 0
+
+    if expires_at <= 0:
+        expires_at = int(datetime.now(UTC).timestamp()) + expires_in
+
+    return expires_in, expires_at
+
+
+def _build_session_payload(
+    session_data: dict[str, Any],
+    user_payload: dict[str, Any] | None,
+) -> tuple[int, dict[str, Any]]:
+    expires_in, expires_at = _resolve_session_expiry(session_data)
+    session_payload: dict[str, Any] = {
+        "access_token": session_data["access_token"],
+        "refresh_token": session_data["refresh_token"],
+        "expires_at": expires_at,
+    }
+    if user_payload is not None:
+        session_payload["user"] = user_payload
+    return expires_in, session_payload
+
+
 def _to_user_response(user_data: dict[str, Any]) -> UserProfileResponse:
     logger.debug("Serializing user profile response", extra={"user_id": str(user_data.get("id"))})
     preferences = user_data.get("preferences") or {}
@@ -121,15 +156,19 @@ def _is_permission_error(exc: Exception) -> bool:
 
 
 def _password_reset_redirect_url(request: Request) -> str | None:
-    origin = request.headers.get("origin")
-    if origin:
-        return f"{origin.rstrip('/')}/reset-password"
+    allowed = {o.rstrip("/") for o in (settings.CORS_ORIGINS or [])}
+
+    origin = request.headers.get("origin", "").rstrip("/")
+    if origin and origin in allowed:
+        return f"{origin}/reset-password"
 
     referer = request.headers.get("referer")
     if referer:
         parsed = urlsplit(referer)
         if parsed.scheme and parsed.netloc:
-            return f"{parsed.scheme}://{parsed.netloc}/reset-password"
+            referer_origin = f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
+            if referer_origin in allowed:
+                return f"{referer_origin}/reset-password"
 
     if settings.CORS_ORIGINS:
         return f"{settings.CORS_ORIGINS[0].rstrip('/')}/reset-password"
@@ -170,7 +209,7 @@ async def signup(
     supabase: SupabaseClient = Depends(get_supabase),
     user_repo: UserRepository = Depends(get_user_repository),
 ) -> SignupResponse:
-    logger.info("Signup requested", extra={"email": request.email.lower()})
+    logger.info("Signup requested", extra={"email_domain": request.email.lower().split("@")[-1]})
     # Sign up the user
     signup_result = await supabase.sign_up(request.email.lower(), request.password)
 
@@ -180,7 +219,7 @@ async def signup(
         response.status_code = status.HTTP_202_ACCEPTED
         logger.info(
             "Signup completed with email confirmation required",
-            extra={"email": request.email.lower()},
+            extra={"email_domain": request.email.lower().split("@")[-1]},
         )
         return SignupResponse(
             message="Account created. Please check your email to verify your account.",
@@ -189,12 +228,24 @@ async def signup(
         )
 
     # Email confirmation not required - auto-login
-    session_data = await supabase.sign_in(request.email.lower(), request.password)
+    session_data = signup_result
+    if not session_data.get("access_token") or not session_data.get("refresh_token"):
+        logger.error(
+            "Signup succeeded but session tokens are missing",
+            extra={"email_domain": request.email.lower().split("@")[-1]},
+        )
+        raise AuthenticationError(
+            message="Account created but session could not be established. Please log in.",
+            error_code="AUTH_SIGNUP_SESSION_MISSING",
+        )
 
-    user_payload = session_data.get("user") or {}
+    user_payload = session_data.get("user") or signup_result.get("user") or {}
     user_id = user_payload.get("id")
     if not user_id:
-        logger.error("Signup session missing user id", extra={"email": request.email.lower()})
+        logger.error(
+            "Signup session missing user id",
+            extra={"email_domain": request.email.lower().split("@")[-1]},
+        )
         raise AuthenticationError(
             message="Failed to create user",
             error_code="AUTH_SIGNUP_FAILED",
@@ -218,7 +269,10 @@ async def signup(
         raise
 
     profile_response = _to_user_response(profile)
-    expires_at = int(datetime.now(UTC).timestamp()) + 1800
+    expires_in, session_payload = _build_session_payload(
+        session_data,
+        profile_response.model_dump(mode="json"),
+    )
 
     logger.info("Signup completed successfully", extra={"user_id": str(user_id)})
     return SignupResponse(
@@ -227,12 +281,8 @@ async def signup(
         email=request.email.lower(),
         access_token=session_data["access_token"],
         refresh_token=session_data["refresh_token"],
-        session={
-            "access_token": session_data["access_token"],
-            "refresh_token": session_data["refresh_token"],
-            "expires_at": expires_at,
-            "user": profile_response.model_dump(mode="json"),
-        },
+        expires_in=expires_in,
+        session=session_payload,
         user=profile_response.model_dump(mode="json"),
     )
 
@@ -243,7 +293,7 @@ async def login(
     supabase: SupabaseClient = Depends(get_supabase),
     user_repo: UserRepository = Depends(get_user_repository),
 ) -> TokenResponse:
-    logger.info("Login requested", extra={"email": request.email.lower()})
+    logger.info("Login requested", extra={"email_domain": request.email.lower().split("@")[-1]})
     session_data = await supabase.sign_in(request.email.lower(), request.password)
     user_payload = session_data.get("user") or {}
 
@@ -270,18 +320,17 @@ async def login(
         raise
 
     profile_response = _to_user_response(profile)
-    expires_at = int(datetime.now(UTC).timestamp()) + 1800
+    expires_in, session_payload = _build_session_payload(
+        session_data,
+        profile_response.model_dump(mode="json"),
+    )
 
     logger.info("Login successful", extra={"user_id": str(user_id)})
     return TokenResponse(
         access_token=session_data["access_token"],
         refresh_token=session_data["refresh_token"],
-        session={
-            "access_token": session_data["access_token"],
-            "refresh_token": session_data["refresh_token"],
-            "expires_at": expires_at,
-            "user": profile_response.model_dump(mode="json"),
-        },
+        expires_in=expires_in,
+        session=session_payload,
         user=profile_response.model_dump(mode="json"),
     )
 
@@ -301,13 +350,41 @@ async def logout(
 async def refresh_token(
     request: RefreshRequest,
     supabase: SupabaseClient = Depends(get_supabase),
+    user_repo: UserRepository = Depends(get_user_repository),
 ) -> TokenResponse:
     logger.info("Refresh token requested")
     refreshed = await supabase.refresh_token(request.refresh_token)
+    user_payload = refreshed.get("user") or {}
+    profile_payload: dict[str, Any] | None = None
+    user_id = user_payload.get("id")
+    if user_id:
+        try:
+            profile = await _ensure_profile(
+                user_repo=user_repo,
+                user_id=UUID(str(user_id)),
+                email=user_payload.get("email", ""),
+                access_token=refreshed.get("access_token"),
+                full_name=user_payload.get("user_metadata", {}).get("full_name"),
+            )
+        except Exception as exc:
+            if _is_permission_error(exc):
+                logger.warning(
+                    "Profile access denied during refresh", extra={"user_id": str(user_id)}
+                )
+                raise PermissionDeniedError(
+                    message="Profile access denied",
+                    error_code="AUTH_PROFILE_ACCESS_DENIED",
+                ) from exc
+            raise
+        profile_payload = _to_user_response(profile).model_dump(mode="json")
+    expires_in, session_payload = _build_session_payload(refreshed, profile_payload)
     logger.info("Refresh token succeeded")
     return TokenResponse(
         access_token=refreshed["access_token"],
         refresh_token=refreshed["refresh_token"],
+        expires_in=expires_in,
+        session=session_payload,
+        user=profile_payload,
     )
 
 
@@ -321,9 +398,14 @@ async def resend_confirmation(
     supabase: SupabaseClient = Depends(get_supabase),
 ) -> MessageResponse:
     """Resend email confirmation to user."""
-    logger.info("Resend confirmation requested", extra={"email": request.email.lower()})
+    logger.info(
+        "Resend confirmation requested",
+        extra={"email_domain": request.email.lower().split("@")[-1]},
+    )
     await supabase.resend_confirmation_email(request.email.lower())
-    logger.info("Resend confirmation handled", extra={"email": request.email.lower()})
+    logger.info(
+        "Resend confirmation handled", extra={"email_domain": request.email.lower().split("@")[-1]}
+    )
     return MessageResponse(
         message="If an account exists with this email, a confirmation email has been sent"
     )
@@ -335,7 +417,9 @@ async def forgot_password(
     http_request: Request,
     supabase: SupabaseClient = Depends(get_supabase),
 ) -> MessageResponse:
-    logger.info("Forgot password requested", extra={"email": request.email.lower()})
+    logger.info(
+        "Forgot password requested", extra={"email_domain": request.email.lower().split("@")[-1]}
+    )
     await supabase.send_password_reset_email(
         request.email.lower(),
         redirect_to=_password_reset_redirect_url(http_request),
@@ -349,20 +433,36 @@ async def reset_password(
     supabase: SupabaseClient = Depends(get_supabase),
 ) -> MessageResponse:
     logger.info("Reset password requested")
-    await supabase.reset_password(request.token, request.new_password)
+    try:
+        await supabase.reset_password(request.token, request.new_password)
+    except ResetTokenExpiredError:
+        logger.warning("Reset password failed: expired or invalid token")
+        raise
+    except AuthenticationError:
+        logger.warning("Reset password failed: authentication error")
+        raise
     return MessageResponse(message="Password successfully reset")
 
 
 @router.get("/me", response_model=UserProfileResponse)
 async def get_current_user_profile(
+    current_user: CurrentUser,
     current_user_id: CurrentUserId,
     user_repo: UserRepository = Depends(get_user_repository),
 ) -> UserProfileResponse:
     logger.info("Fetching current user profile", extra={"user_id": str(current_user_id)})
     user_data = await user_repo.get_profile(current_user_id)
     if user_data is None:
-        logger.warning("Current user profile not found", extra={"user_id": str(current_user_id)})
-        raise AuthenticationError(message="User not found", error_code="AUTH_USER_NOT_FOUND")
+        logger.info(
+            "Profile not found, auto-creating from auth data",
+            extra={"user_id": str(current_user_id)},
+        )
+        user_data = await _ensure_profile(
+            user_repo=user_repo,
+            user_id=current_user_id,
+            email=current_user.get("email", ""),
+            full_name=current_user.get("user_metadata", {}).get("full_name"),
+        )
     logger.debug("Current user profile fetched", extra={"user_id": str(current_user_id)})
     return _to_user_response(user_data)
 

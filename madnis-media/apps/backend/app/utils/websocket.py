@@ -8,6 +8,8 @@ from fastapi import WebSocket
 from pydantic import BaseModel
 
 from app.pipeline.bundle_store import ProductionBundleStore
+from app.utils.logger import shorten_id
+from app.utils.trace_context import get_run_id
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +48,8 @@ PIPELINE_CHAT_MESSAGE = "pipeline_chat_message"
 MEDIA_GENERATION_STARTED = "media_generation_started"
 MEDIA_GENERATION_COMPLETE = "media_generation_complete"
 
+MAX_BUFFERED_PROJECTS = 100
+
 _bundle_store = ProductionBundleStore()
 
 
@@ -63,14 +67,59 @@ class ConnectionManager:
         self._connection_metadata: dict[int, dict[str, Any]] = {}
         self._lock = asyncio.Lock()
         self._event_buffer: dict[str, list[dict[str, Any]]] = {}
+        self._event_buffer_updated_at: dict[str, float] = {}
         self._buffer_max_size = 50
+        self._buffer_retention_seconds = 24 * 60 * 60.0
+        self._buffer_prune_interval_seconds = 5 * 60.0
         self._buffer_miss_log_window_seconds = 5.0
         self._buffer_miss_log_cache: dict[tuple[str, str], float] = {}
+        self._event_counters: dict[str, int] = {}
+        self._buffer_prune_task: asyncio.Task | None = None
+
+    def _ensure_buffer_prune_task(self) -> None:
+        if self._buffer_prune_task and not self._buffer_prune_task.done():
+            return
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        self._buffer_prune_task = loop.create_task(self._buffer_prune_loop())
+
+    async def _buffer_prune_loop(self) -> None:
+        while True:
+            await asyncio.sleep(self._buffer_prune_interval_seconds)
+            self._prune_stale_buffers()
+
+    async def shutdown(self) -> None:
+        """Cancel background tasks and clear all state."""
+        if self._buffer_prune_task and not self._buffer_prune_task.done():
+            self._buffer_prune_task.cancel()
+            try:
+                await self._buffer_prune_task
+            except asyncio.CancelledError:
+                pass
+        self._buffer_prune_task = None
+        self.active_connections.clear()
+        self._user_connections.clear()
+        self._connection_metadata.clear()
+        self._event_buffer.clear()
+        self._event_buffer_updated_at.clear()
+        self._buffer_miss_log_cache.clear()
+        self._event_counters.clear()
 
     async def connect(
-        self, websocket: WebSocket, project_id: str, user_id: str | None = None
+        self,
+        websocket: WebSocket,
+        project_id: str,
+        user_id: str | None = None,
+        skip_accept: bool = False,
     ) -> None:
-        await websocket.accept()
+        if not skip_accept:
+            await websocket.accept()
+        self._ensure_buffer_prune_task()
+        self._prune_stale_buffers()
         async with self._lock:
             if project_id not in self.active_connections:
                 self.active_connections[project_id] = []
@@ -87,9 +136,16 @@ class ConnectionManager:
                 "connected_at": datetime.now(timezone.utc),
             }
 
-        logger.info(f"WebSocket connected for project {project_id}")
+        logger.info(
+            "ws.connected",
+            extra={
+                "project_id": shorten_id(project_id),
+                "connections": self.get_project_connections(project_id),
+            },
+        )
 
     async def disconnect(self, websocket: WebSocket, project_id: str) -> None:
+        self._prune_stale_buffers()
         async with self._lock:
             if project_id in self.active_connections:
                 if websocket in self.active_connections[project_id]:
@@ -105,7 +161,7 @@ class ConnectionManager:
                 if not self._user_connections[user_id]:
                     del self._user_connections[user_id]
 
-        logger.info(f"WebSocket disconnected from project {project_id}")
+        logger.info("ws.disconnected", extra={"project_id": shorten_id(project_id)})
 
     async def send_personal_message(self, message: dict[str, Any], websocket: WebSocket) -> None:
         try:
@@ -116,21 +172,48 @@ class ConnectionManager:
                 "websocket is not connected" in detail
                 or 'need to call "accept" first' in detail
                 or 'cannot call "send" once a close message has been sent' in detail
+                or "connection reset" in detail
+                or "broken pipe" in detail
+                or "connection closed" in detail
             ):
                 logger.debug("Skipping send on disconnected websocket")
                 return
-            logger.warning(f"Failed to send personal message: {e}")
+            if isinstance(e, (ConnectionError, RuntimeError, OSError)):
+                logger.debug("Skipping send on disconnected websocket: %s", e)
+                return
+            logger.warning("Failed to send personal message: %s", e)
 
     def _buffer_event(self, project_id: str, message: dict[str, Any]) -> None:
+        self._ensure_buffer_prune_task()
+        self._prune_stale_buffers()
         if project_id not in self._event_buffer:
+            # Evict the oldest buffered project if we're at the cap
+            if len(self._event_buffer) >= MAX_BUFFERED_PROJECTS:
+                self._evict_oldest_buffered_project()
             self._event_buffer[project_id] = []
+        try:
+            event_id = int(message.get("event_id"))
+        except (TypeError, ValueError):
+            event_id = self._event_counters.get(project_id, 0) + 1
+            message["event_id"] = event_id
+        self._event_counters[project_id] = max(self._event_counters.get(project_id, 0), event_id)
         buf = self._event_buffer[project_id]
         buf.append(message)
         if len(buf) > self._buffer_max_size:
             self._event_buffer[project_id] = buf[-self._buffer_max_size :]
+        self._event_buffer_updated_at[project_id] = datetime.now(timezone.utc).timestamp()
 
     def get_and_clear_buffer(self, project_id: str) -> list[dict[str, Any]]:
+        self._prune_stale_buffers()
+        self._event_buffer_updated_at.pop(project_id, None)
         return self._event_buffer.pop(project_id, [])
+
+    def get_buffer(self, project_id: str, last_event_id: int | None = None) -> list[dict[str, Any]]:
+        self._prune_stale_buffers()
+        events = list(self._event_buffer.get(project_id, []))
+        if last_event_id is None:
+            return events
+        return [event for event in events if int(event.get("event_id") or 0) > last_event_id]
 
     def clear_buffer(self, project_id: str) -> None:
         """Clear the event buffer for a project without returning the events.
@@ -138,10 +221,60 @@ class ConnectionManager:
         Call this when a project completes or is deleted to prevent memory leaks.
         """
         self._event_buffer.pop(project_id, None)
+        self._event_buffer_updated_at.pop(project_id, None)
+        self._event_counters.pop(project_id, None)
         # Also clear any buffer miss log cache entries for this project
         keys_to_remove = [k for k in self._buffer_miss_log_cache if k[0] == project_id]
         for key in keys_to_remove:
             del self._buffer_miss_log_cache[key]
+
+    def _prune_stale_buffers(self, now_timestamp: float | None = None) -> None:
+        now = now_timestamp if now_timestamp is not None else datetime.now(timezone.utc).timestamp()
+        stale_projects = [
+            project_id
+            for project_id, updated_at in self._event_buffer_updated_at.items()
+            if not self.active_connections.get(project_id)
+            and (now - updated_at) >= self._buffer_retention_seconds
+        ]
+        for project_id in stale_projects:
+            self.clear_buffer(project_id)
+
+        # Clean up _buffer_miss_log_cache entries for projects that have no
+        # active connections and no event buffer to prevent unbounded growth.
+        orphaned_keys = [
+            k
+            for k in self._buffer_miss_log_cache
+            if not self.active_connections.get(k[0]) and k[0] not in self._event_buffer
+        ]
+        for key in orphaned_keys:
+            del self._buffer_miss_log_cache[key]
+
+    def _evict_oldest_buffered_project(self) -> None:
+        """Evict the buffered project with the oldest update timestamp.
+
+        Called when the number of buffered projects reaches MAX_BUFFERED_PROJECTS
+        to prevent unbounded memory growth.
+        """
+        if not self._event_buffer_updated_at:
+            return
+        # Only consider projects without active connections for eviction
+        candidates = {
+            pid: ts
+            for pid, ts in self._event_buffer_updated_at.items()
+            if not self.active_connections.get(pid)
+        }
+        if not candidates:
+            # All buffered projects have active connections; evict the globally oldest
+            candidates = dict(self._event_buffer_updated_at)
+        oldest_project = min(candidates, key=candidates.get)  # type: ignore[arg-type]
+        logger.debug(
+            "ws.buffer_eviction",
+            extra={
+                "project_id": shorten_id(oldest_project),
+                "buffered_projects": len(self._event_buffer),
+            },
+        )
+        self.clear_buffer(oldest_project)
 
     def _should_log_buffer_miss(self, project_id: str, event_type: str) -> bool:
         cache_key = (project_id, event_type)
@@ -157,11 +290,14 @@ class ConnectionManager:
 
         if project_id not in self.active_connections:
             event_type = str(message.get("type", "unknown"))
-            if self._should_log_buffer_miss(project_id, event_type):
+            if self._should_log_buffer_miss(project_id, event_type) and event_type not in {
+                ARTIFACT_UPSERT,
+                ARTIFACT_DELTA,
+                PHASE_ITEM_PROGRESS,
+            }:
                 logger.debug(
-                    "No active WebSocket connections for project %s, event %s buffered",
-                    project_id,
-                    event_type,
+                    "ws.buffered_without_connections",
+                    extra={"project_id": shorten_id(project_id), "event": event_type},
                 )
             return
 
@@ -172,18 +308,31 @@ class ConnectionManager:
             try:
                 await connection.send_json(message)
             except Exception as e:
-                logger.warning(f"Failed to broadcast to connection: {e}")
+                logger.warning("ws.broadcast_failed", extra={"error": str(e)})
                 disconnected.append(connection)
 
         for connection in disconnected:
             await self.disconnect(connection, project_id)
 
-        logger.debug(
-            "Broadcast %s to %d connections for project %s",
-            message.get("type", "unknown"),
-            len(connections) - len(disconnected),
-            project_id,
-        )
+        event_type = str(message.get("type", "unknown"))
+        delivered = len(connections) - len(disconnected)
+        if (
+            event_type
+            not in {
+                ARTIFACT_UPSERT,
+                ARTIFACT_DELTA,
+                PHASE_ITEM_PROGRESS,
+            }
+            or delivered > 1
+        ):
+            logger.debug(
+                "ws.broadcast",
+                extra={
+                    "project_id": shorten_id(project_id),
+                    "event": event_type,
+                    "connections": delivered,
+                },
+            )
 
     async def broadcast_to_user(self, user_id: str, message: dict[str, Any]) -> None:
         if user_id not in self._user_connections:
@@ -245,13 +394,30 @@ def _default_bundle_status() -> dict[str, Any]:
     }
 
 
-def _persist_live_generation(project_id: str, payload: dict[str, Any]) -> None:
+async def _save_bundle_snapshot(
+    project_uuid: UUID,
+    *,
+    status: dict[str, Any],
+    context: dict[str, Any],
+    reason: str,
+) -> None:
+    await _bundle_store.save_async(
+        project_uuid,
+        status=status,
+        context=context,
+        reason=reason,
+    )
+
+
+async def _persist_live_generation(project_id: str, payload: dict[str, Any]) -> None:
     try:
         project_uuid = UUID(project_id)
     except Exception:
         return
 
-    snapshot = _bundle_store.load(project_uuid) or {}
+    snapshot = _bundle_store.load(project_uuid)
+    if not isinstance(snapshot, dict) or not snapshot:
+        return
     status = snapshot.get("status") if isinstance(snapshot.get("status"), dict) else {}
     context = snapshot.get("context") if isinstance(snapshot.get("context"), dict) else {}
     current_items = context.get("live_generations")
@@ -270,14 +436,12 @@ def _persist_live_generation(project_id: str, payload: dict[str, Any]) -> None:
     if not merged_payload.get("started_at"):
         merged_payload["started_at"] = merged_payload["updated_at"]
 
-    remaining_items = [
-        item for item in live_generations if str(item.get("key")) != item_key
-    ]
+    remaining_items = [item for item in live_generations if str(item.get("key")) != item_key]
     remaining_items.append(merged_payload)
     remaining_items.sort(key=lambda item: str(item.get("updated_at") or ""), reverse=True)
 
     context["live_generations"] = remaining_items[:200]
-    _bundle_store.save(
+    await _save_bundle_snapshot(
         project_uuid,
         status=status or _default_bundle_status(),
         context=context,
@@ -285,13 +449,24 @@ def _persist_live_generation(project_id: str, payload: dict[str, Any]) -> None:
     )
 
 
-def _persist_artifact(project_id: str, artifact: dict[str, Any]) -> dict[str, Any] | None:
+async def _persist_artifact(project_id: str, artifact: dict[str, Any]) -> dict[str, Any] | None:
+    return await _persist_artifact_with_options(project_id, artifact, bump_sequence=True)
+
+
+async def _persist_artifact_with_options(
+    project_id: str,
+    artifact: dict[str, Any],
+    *,
+    bump_sequence: bool,
+) -> dict[str, Any] | None:
     try:
         project_uuid = UUID(project_id)
     except Exception:
         return None
 
-    snapshot = _bundle_store.load(project_uuid) or {}
+    snapshot = _bundle_store.load(project_uuid)
+    if not isinstance(snapshot, dict) or not snapshot:
+        return None
     status = snapshot.get("status") if isinstance(snapshot.get("status"), dict) else {}
     context = snapshot.get("context") if isinstance(snapshot.get("context"), dict) else {}
     current_items = context.get("artifacts")
@@ -317,6 +492,21 @@ def _persist_artifact(project_id: str, artifact: dict[str, Any]) -> dict[str, An
     }
     if not merged.get("created_at"):
         merged["created_at"] = merged["updated_at"]
+    if not merged.get("run_id") and status.get("run_id"):
+        merged["run_id"] = status.get("run_id")
+    if bump_sequence:
+        raw_current_sequence = context.get("event_sequence", 0)
+        try:
+            current_sequence = int(raw_current_sequence)
+        except (TypeError, ValueError):
+            current_sequence = 0
+
+        if artifact.get("sequence") is not None:
+            merged["sequence"] = int(artifact["sequence"])
+            context["event_sequence"] = max(current_sequence, merged["sequence"])
+        else:
+            merged["sequence"] = current_sequence + 1
+            context["event_sequence"] = merged["sequence"]
 
     full_text = merged.get("full_text")
     if isinstance(full_text, str):
@@ -334,7 +524,7 @@ def _persist_artifact(project_id: str, artifact: dict[str, Any]) -> dict[str, An
     )
 
     context["artifacts"] = remaining_items[:400]
-    _bundle_store.save(
+    await _save_bundle_snapshot(
         project_uuid,
         status=status or _default_bundle_status(),
         context=context,
@@ -383,11 +573,7 @@ def _artifact_payload_from_live_generation(payload: dict[str, Any]) -> dict[str,
         "url": payload.get("output_url"),
         "thumbnail_url": payload.get("thumbnail_url"),
         "metadata": {
-            **(
-                payload.get("metadata")
-                if isinstance(payload.get("metadata"), dict)
-                else {}
-            ),
+            **(payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}),
             "prompt_text": payload.get("prompt_text"),
             "stream_text": payload.get("stream_text"),
             "item_type": payload.get("item_type"),
@@ -396,13 +582,41 @@ def _artifact_payload_from_live_generation(payload: dict[str, Any]) -> dict[str,
     }
 
 
+_CRITICAL_EVENT_TYPES = frozenset({PIPELINE_ERROR, PIPELINE_COMPLETE, CHECKPOINT_REACHED})
+
+
 async def emit_pipeline_event(
     project_id: str,
     event_type: str,
     payload: dict[str, Any],
 ) -> None:
+    run_id = get_run_id()
+    if run_id:
+        payload["run_id"] = run_id
+
     event = create_event(event_type, project_id, payload)
-    await manager.broadcast_to_project(project_id, event.model_dump(mode="json"))
+    message = event.model_dump(mode="json")
+
+    try:
+        await manager.broadcast_to_project(project_id, message)
+    except Exception:
+        # For critical events, retry once with a short delay before buffering
+        if event_type in _CRITICAL_EVENT_TYPES:
+            try:
+                await asyncio.sleep(0.5)
+                await manager.broadcast_to_project(project_id, message)
+            except Exception:
+                logger.warning(
+                    "ws.emit_retry_failed — buffering critical event",
+                    extra={"project_id": project_id, "event_type": event_type},
+                    exc_info=True,
+                )
+        else:
+            logger.warning(
+                "ws.emit_failed — buffering event",
+                extra={"project_id": project_id, "event_type": event_type},
+                exc_info=True,
+            )
 
     # Only log significant pipeline events (not every progress update)
     significant_events = {
@@ -460,7 +674,7 @@ async def emit_processing_log(
 
 
 async def emit_artifact_upsert(project_id: str, artifact: dict[str, Any]) -> None:
-    persisted = _persist_artifact(project_id, artifact)
+    persisted = await _persist_artifact(project_id, artifact)
     if not persisted:
         return
     event = create_event(ARTIFACT_UPSERT, project_id, persisted)
@@ -471,13 +685,17 @@ async def emit_artifact_delta(project_id: str, artifact_id: str, delta: str) -> 
     if not delta:
         return
 
-    persisted = _persist_artifact(project_id, {"id": artifact_id})
+    persisted = await _persist_artifact_with_options(
+        project_id,
+        {"id": artifact_id},
+        bump_sequence=False,
+    )
     if not persisted:
         return
 
     current_full_text = str(persisted.get("full_text") or "")
     next_full_text = f"{current_full_text}{delta}"
-    persisted = _persist_artifact(
+    persisted = await _persist_artifact(
         project_id,
         {
             "id": artifact_id,
@@ -493,6 +711,8 @@ async def emit_artifact_delta(project_id: str, artifact_id: str, delta: str) -> 
         {
             "artifact_id": artifact_id,
             "delta": delta,
+            "sequence": persisted.get("sequence"),
+            "updated_at": persisted.get("updated_at"),
             "preview_text": persisted.get("preview_text"),
         },
     )
@@ -504,7 +724,7 @@ async def emit_artifact_complete(
     artifact_id: str,
     artifact: dict[str, Any] | None = None,
 ) -> None:
-    persisted = _persist_artifact(
+    persisted = await _persist_artifact(
         project_id,
         {
             "id": artifact_id,
@@ -552,7 +772,7 @@ async def emit_shot_generation_started(
         payload["thumbnail_url"] = thumbnail_url
     if metadata:
         payload["metadata"] = metadata
-    _persist_live_generation(project_id, payload)
+    await _persist_live_generation(project_id, payload)
     event = create_event(SHOT_GENERATION_STARTED, project_id, payload)
     await manager.broadcast_to_project(project_id, event.model_dump(mode="json"))
     await emit_artifact_upsert(project_id, _artifact_payload_from_live_generation(payload))
@@ -602,7 +822,7 @@ async def emit_phase_item_progress(
         payload["thumbnail_url"] = thumbnail_url
     if metadata:
         payload["metadata"] = metadata
-    _persist_live_generation(project_id, payload)
+    await _persist_live_generation(project_id, payload)
     event = create_event(PHASE_ITEM_PROGRESS, project_id, payload)
     await manager.broadcast_to_project(project_id, event.model_dump(mode="json"))
     await emit_artifact_upsert(project_id, _artifact_payload_from_live_generation(payload))

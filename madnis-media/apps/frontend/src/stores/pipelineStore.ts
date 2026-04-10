@@ -1,7 +1,15 @@
 import { create } from 'zustand'
 import { devtools } from 'zustand/middleware'
-import { API_BASE, withAuthHeaders } from '@/services/api'
 import { upsertById } from '@/lib/listState'
+import { generateId } from '@/lib/utils'
+import {
+  normalizePipelineScope,
+  pipelineService,
+  type LiveGenerationContract,
+  type PipelineCheckpointAction,
+  type PipelineResponse,
+  type PipelineScopeContract,
+} from '@/services/pipelineService'
 import type {
   Shot,
   Asset,
@@ -12,16 +20,16 @@ import type {
   ShotProgress,
   CurrentOperation,
 } from '@/types'
-import { PipelinePhase as PP, PipelineStatus } from '@madnis-media/shared'
+import { PipelinePhase as PP, PipelineStatus, PIPELINE_PHASE_ORDER } from '@madnis-media/shared'
+import {
+  applyPipelineStatusSeed,
+  deriveCurrentOperation,
+  deriveShotProgress,
+  mergeLiveGenerations,
+  type PipelineRealtimeSnapshot,
+} from '@/hooks/pipelineRealtimeStoreState'
 
-export interface PipelineScope {
-  target_stage: string
-  skip_audio: boolean
-  aspect_ratio: string
-  resolution: string
-  frame_rate: number
-  target_duration: number | null
-}
+export type PipelineScope = PipelineScopeContract
 
 interface PipelineState {
   projectId: string | null
@@ -36,10 +44,15 @@ interface PipelineState {
   isRunning: boolean
   isPaused: boolean
   checkpointData: CheckpointData | null
+  checkpointRequired: string | null
   error: string | null
+  errorSeverity: 'fatal' | 'warning' | 'info' | null
+  liveGenerations: LiveGenerationContract[]
   // New state for granular progress tracking
   shotProgress: Record<string, ShotProgress>
   currentOperation: CurrentOperation | null
+  // State reconciliation
+  highestStatusRevision: number
   // Staged execution state
   scope: PipelineScope | null
   currentStage: string | null
@@ -62,6 +75,10 @@ interface PipelineState {
   onCostUpdated: (cost: number) => void
   onTimeEstimateUpdated: (seconds: number) => void
   onCheckpointReached: (data: CheckpointData) => void
+  setCheckpointRequired: (phase: string | null) => void
+  applyStatusSeed: (statusSeed?: PipelineResponse) => void
+  upsertLiveGeneration: (item: LiveGenerationContract) => void
+  clearRealtimeTransientState: () => void
   reset: () => void
   // New actions for granular progress
   onShotProgressUpdate: (shotId: string, status: Partial<ShotProgress>) => void
@@ -72,28 +89,54 @@ interface PipelineState {
   setScope: (scope: PipelineScope) => void
   setCurrentStage: (stage: string) => void
   addCompletedStage: (stage: string) => void
-  continueStage: (projectId: string) => Promise<void>
-  extendScope: (projectId: string, targetStage: string) => Promise<void>
 }
-
-function generateId(): string {
-  return `${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
-}
-
-const PHASE_ORDER = [
-  'ideation',
-  'script_generation',
-  'asset_generation',
-  'shot_prompt_building',
-  'frame_generation',
-  'video_generation',
-  'audio_production',
-  'assembly_export',
-]
 
 function normalizePhase(value: unknown): PipelinePhase | null {
   const phase = String(value || '')
-  return (PHASE_ORDER as string[]).includes(phase) ? (phase as PipelinePhase) : null
+  return (PIPELINE_PHASE_ORDER as string[]).includes(phase) ? (phase as PipelinePhase) : null
+}
+
+function normalizePipelineProgressValue(value: number | null | undefined): number {
+  const rawProgress = Number(value || 0)
+  return rawProgress <= 1 ? rawProgress * 100 : rawProgress
+}
+
+interface PipelineStateFallback {
+  scope: PipelineScope | null
+  currentStage: string | null
+  completedStages: string[]
+}
+
+function resolveCompletedStages(value: string[] | undefined, fallback: string[]): string[] {
+  return value && value.length > 0 ? value : fallback
+}
+
+function buildPipelineStateUpdate(
+  pipeline: PipelineResponse,
+  fallback: PipelineStateFallback
+): Pick<
+  PipelineState,
+  | 'status'
+  | 'currentPhase'
+  | 'progress'
+  | 'isRunning'
+  | 'isPaused'
+  | 'highestStatusRevision'
+  | 'scope'
+  | 'currentStage'
+  | 'completedStages'
+> {
+  return {
+    status: pipeline.status as PipelineStatusType,
+    currentPhase: normalizePhase(pipeline.current_phase),
+    progress: normalizePipelineProgressValue(pipeline.progress),
+    isRunning: pipeline.status === PipelineStatus.RUNNING,
+    isPaused: pipeline.status === PipelineStatus.PAUSED,
+    highestStatusRevision: Number(pipeline.status_revision ?? 0),
+    scope: normalizePipelineScope(pipeline.scope) ?? fallback.scope,
+    currentStage: pipeline.current_stage || fallback.currentStage,
+    completedStages: resolveCompletedStages(pipeline.completed_stages, fallback.completedStages),
+  }
 }
 
 const initialState = {
@@ -109,12 +152,30 @@ const initialState = {
   isRunning: false,
   isPaused: false,
   checkpointData: null,
+  checkpointRequired: null,
   error: null,
+  errorSeverity: null,
+  liveGenerations: [],
   shotProgress: {},
   currentOperation: null,
+  highestStatusRevision: 0,
   scope: null,
   currentStage: null,
   completedStages: [] as string[],
+}
+
+function applyRealtimeSnapshot(snapshot: PipelineRealtimeSnapshot): Partial<PipelineState> {
+  return {
+    currentPhase: normalizePhase(snapshot.currentPhase),
+    progress: snapshot.progress,
+    checkpointRequired: snapshot.checkpointRequired,
+    error: snapshot.pipelineError,
+    estimatedTime: snapshot.estimatedTimeRemaining,
+    cost: snapshot.totalCost,
+    liveGenerations: snapshot.liveGenerations,
+    currentOperation: deriveCurrentOperation(snapshot.liveGenerations),
+    shotProgress: deriveShotProgress(snapshot.liveGenerations),
+  }
 }
 
 export const usePipelineStore = create<PipelineState>()(
@@ -124,8 +185,16 @@ export const usePipelineStore = create<PipelineState>()(
 
       setStatus: (status) => set({ status }),
       setProgress: (progress) => set({ progress }),
-      setError: (error) => set({ error }),
-      setProjectId: (projectId) => set({ projectId }),
+      setError: (error) => set({ error, errorSeverity: error ? 'warning' : null }),
+      setProjectId: (projectId) => {
+        const current = get().projectId
+        if (projectId !== current) {
+          set({ projectId, highestStatusRevision: 0 })
+        } else {
+          set({ projectId })
+        }
+      },
+      setCheckpointRequired: (checkpointRequired) => set({ checkpointRequired }),
 
       addActivity: (entry) => {
         const activityEntry: ActivityEntry = {
@@ -139,34 +208,16 @@ export const usePipelineStore = create<PipelineState>()(
       },
 
       startPipeline: async (projectId) => {
-        set({ error: null, projectId })
+        set({ error: null, errorSeverity: null, projectId, isRunning: true, progress: 1, currentOperation: { type: 'script', itemId: '', label: 'Pipeline starting...', progress: 0 } })
         try {
-          const response = await fetch(`${API_BASE}/projects/${projectId}/pipeline/start`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...withAuthHeaders(),
-            },
-          })
-
-          if (!response.ok) {
-            const error = await response.json().catch(() => ({ detail: 'Failed to start pipeline' }))
-            throw new Error(error.detail || error.message || `HTTP ${response.status}`)
-          }
-
-          const payload = await response.json()
-          const pipeline = payload.data?.pipeline
-          const rawProgress = pipeline?.progress ?? 0
-          const progress = rawProgress <= 1 ? rawProgress * 100 : rawProgress
-          const nextPhase = normalizePhase(pipeline?.current_phase || payload.data?.phase)
-          
-          set({
-            status: (pipeline?.status || PipelineStatus.RUNNING) as PipelineStatusType,
-            currentPhase: nextPhase,
-            progress,
-            isRunning: (pipeline?.status || PipelineStatus.RUNNING) === PipelineStatus.RUNNING,
-            isPaused: (pipeline?.status || PipelineStatus.RUNNING) === PipelineStatus.PAUSED,
-          })
+          const pipeline = await pipelineService.startPipeline(projectId)
+          set(
+            buildPipelineStateUpdate(pipeline, {
+              scope: null,
+              currentStage: null,
+              completedStages: [],
+            })
+          )
 
           get().addActivity({
             type: 'success',
@@ -174,7 +225,7 @@ export const usePipelineStore = create<PipelineState>()(
           })
         } catch (error) {
           const message = error instanceof Error ? error.message : 'Failed to start pipeline'
-          set({ error: message })
+          set({ error: message, errorSeverity: 'fatal', isRunning: false, progress: 0, currentOperation: null })
           get().addActivity({
             type: 'error',
             message,
@@ -188,33 +239,21 @@ export const usePipelineStore = create<PipelineState>()(
         if (!projectId || status !== PipelineStatus.RUNNING) return
 
         try {
-          const response = await fetch(`${API_BASE}/projects/${projectId}/pipeline/pause`, {
-            method: 'POST',
-            headers: {
-              ...withAuthHeaders(),
-            },
-          })
-
-          if (!response.ok) {
-            throw new Error(`HTTP ${response.status}`)
-          }
-
-          const payload = await response.json()
-          const pipeline = payload.data?.pipeline
-          const nextPhase = normalizePhase(pipeline?.current_phase || get().currentPhase)
-          set({
-            status: (pipeline?.status || PipelineStatus.PAUSED) as PipelineStatusType,
-            currentPhase: nextPhase,
-            isRunning: false,
-            isPaused: true,
-          })
+          const pipeline = await pipelineService.pausePipeline(projectId)
+          set(
+            buildPipelineStateUpdate(pipeline, {
+              scope: get().scope,
+              currentStage: get().currentStage,
+              completedStages: get().completedStages,
+            })
+          )
           get().addActivity({
             type: 'warning',
             message: 'Pipeline paused',
           })
         } catch (error) {
           const message = error instanceof Error ? error.message : 'Failed to pause pipeline'
-          set({ error: message })
+          set({ error: message, errorSeverity: 'warning' })
           get().addActivity({
             type: 'error',
             message,
@@ -228,33 +267,21 @@ export const usePipelineStore = create<PipelineState>()(
         if (!isPaused || !projectId) return
 
         try {
-          const response = await fetch(`${API_BASE}/projects/${projectId}/pipeline/resume`, {
-            method: 'POST',
-            headers: {
-              ...withAuthHeaders(),
-            },
-          })
-
-          if (!response.ok) {
-            throw new Error(`HTTP ${response.status}`)
-          }
-
-          const payload = await response.json()
-          const pipeline = payload.data?.pipeline
-          const nextPhase = normalizePhase(pipeline?.current_phase || get().currentPhase)
-          set({
-            status: (pipeline?.status || PipelineStatus.RUNNING) as PipelineStatusType,
-            currentPhase: nextPhase,
-            isRunning: true,
-            isPaused: false,
-          })
+          const pipeline = await pipelineService.resumePipeline(projectId)
+          set(
+            buildPipelineStateUpdate(pipeline, {
+              scope: get().scope,
+              currentStage: get().currentStage,
+              completedStages: get().completedStages,
+            })
+          )
           get().addActivity({
             type: 'success',
             message: 'Pipeline resumed',
           })
         } catch (error) {
           const message = error instanceof Error ? error.message : 'Failed to resume pipeline'
-          set({ error: message })
+          set({ error: message, errorSeverity: 'warning' })
           get().addActivity({
             type: 'error',
             message,
@@ -277,102 +304,45 @@ export const usePipelineStore = create<PipelineState>()(
         }
 
         try {
-          let endpoint = ''
-          let method: 'POST' | 'PATCH' = 'POST'
-          let payload: Record<string, unknown> = {}
+          const mutationData = (data as Record<string, unknown> | undefined) || {}
+          const pipeline = await pipelineService.resolveCheckpointAction(
+            projectId,
+            checkpointPhase as PipelinePhase,
+            (action === 'approve' ? 'approve' : 'reject') as PipelineCheckpointAction,
+            mutationData
+          )
+          const rawAssetIds = Array.isArray(mutationData.asset_ids)
+            ? mutationData.asset_ids.map(String)
+            : []
 
-          if (checkpointPhase === PP.IDEATION) {
-            if (action === 'approve') {
-              endpoint = `${API_BASE}/projects/${projectId}/pipeline/brief/approve`
-              payload = { notes: (data as Record<string, unknown>)?.notes }
-            } else {
-              endpoint = `${API_BASE}/projects/${projectId}/pipeline/brief`
-              method = 'PATCH'
-              payload = {
-                edit_instructions:
-                  (data as Record<string, unknown>)?.edit_instructions ||
-                  'Please revise the brief based on feedback.',
-                specific_sections:
-                  (data as Record<string, unknown>)?.specific_sections || [],
-              }
-            }
-          } else if (checkpointPhase === PP.SCRIPT_GENERATION) {
-            if (action === 'approve') {
-              endpoint = `${API_BASE}/projects/${projectId}/pipeline/resume`
-            } else {
-              endpoint = `${API_BASE}/projects/${projectId}/pipeline/retry`
-              payload = { phase: 'script_generation' }
-            }
-          } else {
-            if (action === 'approve') {
-              endpoint = `${API_BASE}/projects/${projectId}/pipeline/assets/approve`
-              payload = {
-                notes: (data as Record<string, unknown>)?.notes,
-                asset_ids: (data as Record<string, unknown>)?.asset_ids || [],
-              }
-            } else {
-              endpoint = `${API_BASE}/projects/${projectId}/pipeline/assets/regenerate`
-              payload = {
-                asset_ids: (data as Record<string, unknown>)?.asset_ids || [],
-                feedback:
-                  (data as Record<string, unknown>)?.feedback ||
-                  (data as Record<string, unknown>)?.reason,
-              }
-            }
-          }
+          set((state) => ({
+            ...buildPipelineStateUpdate(pipeline, {
+              scope: state.scope,
+              currentStage: state.currentStage,
+              completedStages: state.completedStages,
+            }),
+            checkpointData:
+              pipeline.status === PipelineStatus.CHECKPOINT
+                ? state.checkpointData
+                : null,
+            assets:
+              checkpointPhase === PP.ASSET_GENERATION
+                ? state.assets.map((asset) => {
+                    const shouldUpdate =
+                      rawAssetIds.length === 0 || rawAssetIds.includes(asset.id)
+                    if (!shouldUpdate) return asset
 
-          const response = await fetch(endpoint, {
-            method,
-            headers: {
-              'Content-Type': 'application/json',
-              ...withAuthHeaders(),
-            },
-            body: JSON.stringify(payload),
-          })
-
-          if (!response.ok) {
-            throw new Error(`HTTP ${response.status}`)
-          }
-
-          const responsePayload = await response.json().catch(() => ({}))
-          const pipeline = responsePayload?.data?.pipeline
-          if (pipeline) {
-            const rawProgress = pipeline.progress || 0
-            const nextPhase = normalizePhase(pipeline.current_phase)
-            const mutationData = (data as Record<string, unknown> | undefined) || {}
-            const rawAssetIds = Array.isArray(mutationData.asset_ids)
-              ? mutationData.asset_ids.map(String)
-              : []
-
-            set((state) => ({
-              status: pipeline.status as PipelineStatusType,
-              currentPhase: nextPhase,
-              progress: rawProgress <= 1 ? rawProgress * 100 : rawProgress,
-              isRunning: pipeline.status === PipelineStatus.RUNNING,
-              isPaused: pipeline.status === PipelineStatus.PAUSED,
-              checkpointData:
-                pipeline.status === PipelineStatus.CHECKPOINT
-                  ? state.checkpointData
-                  : null,
-              assets:
-                checkpointPhase === PP.ASSET_GENERATION
-                  ? state.assets.map((asset) => {
-                      const shouldUpdate =
-                        rawAssetIds.length === 0 || rawAssetIds.includes(asset.id)
-                      if (!shouldUpdate) return asset
-
-                      const statusValue = action === 'approve' ? 'approved' : 'generating'
-                      return {
-                        ...asset,
-                        metadata: {
-                          ...asset.metadata,
-                          status: statusValue,
-                        },
-                      }
-                    })
-                  : state.assets,
-            }))
-          }
+                    const statusValue = action === 'approve' ? 'approved' : 'generating'
+                    return {
+                      ...asset,
+                      metadata: {
+                        ...asset.metadata,
+                        status: statusValue,
+                      },
+                    }
+                  })
+                : state.assets,
+          }))
 
           get().addActivity({
             type: 'info',
@@ -391,61 +361,41 @@ export const usePipelineStore = create<PipelineState>()(
 
       fetchStatus: async (projectId) => {
         try {
-          const response = await fetch(`${API_BASE}/projects/${projectId}/pipeline/status`, {
-            headers: {
-              ...withAuthHeaders(),
-            },
-          })
-
-          if (!response.ok) {
-            throw new Error(`HTTP ${response.status}`)
-          }
-
-          const pipeline = await response.json()
-          const rawProgress = pipeline.progress || 0
-          const progress = rawProgress <= 1 ? rawProgress * 100 : rawProgress
-          const nextPhase = normalizePhase(pipeline.current_phase)
+          const pipeline = await pipelineService.getPipelineStatus(projectId)
           const checkpointPhase = normalizePhase(
             pipeline.checkpoint_required || pipeline.current_phase
           )
           
           set((state) => ({
-            ...state,
             projectId,
-            status: pipeline.status as PipelineStatusType,
-            currentPhase: nextPhase,
-            progress,
+            ...buildPipelineStateUpdate(pipeline, {
+              scope: state.scope,
+              currentStage: state.currentStage,
+              completedStages: state.completedStages,
+            }),
             checkpointData:
               pipeline.status === PipelineStatus.CHECKPOINT && checkpointPhase
                 ? state.checkpointData && state.checkpointData.phase === checkpointPhase
                   ? state.checkpointData
                   : {
                       phase: checkpointPhase,
-                      progress,
+                      progress: normalizePipelineProgressValue(pipeline.progress),
                       shots: state.shots,
                       assets: state.assets,
                       decisions: {},
                       timestamp: new Date().toISOString(),
                     }
                 : null,
-            isRunning: pipeline.status === PipelineStatus.RUNNING,
-            isPaused: pipeline.status === PipelineStatus.PAUSED,
-            // Hydrate staged execution state from API
-            scope: pipeline.scope && Object.keys(pipeline.scope).length > 0 ? pipeline.scope as PipelineScope : state.scope,
-            currentStage: pipeline.current_stage || state.currentStage,
-            completedStages: pipeline.completed_stages?.length > 0
-              ? pipeline.completed_stages as string[]
-              : state.completedStages,
           }))
         } catch (error) {
           const message = error instanceof Error ? error.message : 'Failed to fetch pipeline status'
-          set({ error: message })
+          set({ error: message, errorSeverity: 'info' })
         }
       },
 
       onPhaseChange: (phase) => {
-        const phaseIndex = PHASE_ORDER.indexOf(String(phase))
-        const progress = ((phaseIndex + 1) / PHASE_ORDER.length) * 100
+        const phaseIndex = (PIPELINE_PHASE_ORDER as string[]).indexOf(String(phase))
+        const progress = ((phaseIndex + 1) / PIPELINE_PHASE_ORDER.length) * 100
         
         set({ currentPhase: phase as PipelinePhase, progress: phaseIndex >= 0 ? progress : get().progress })
         get().addActivity({
@@ -483,12 +433,61 @@ export const usePipelineStore = create<PipelineState>()(
       },
 
       onCheckpointReached: (checkpointData) => {
-        set({ checkpointData })
+        set({ checkpointData, checkpointRequired: checkpointData.phase })
         get().addActivity({
           type: 'warning',
           message: 'Checkpoint reached - awaiting decision',
         })
       },
+
+      applyStatusSeed: (statusSeed) =>
+        set((state) => {
+          // Status revision fence: skip stale seeds
+          const incomingRevision = Number(statusSeed?.status_revision ?? 0)
+          if (incomingRevision > 0 && incomingRevision < state.highestStatusRevision) {
+            return {} // stale data, skip
+          }
+
+          const nextSnapshot = applyPipelineStatusSeed(
+            {
+              currentPhase: state.currentPhase,
+              progress: state.progress,
+              checkpointRequired: state.checkpointRequired,
+              pipelineError: state.error,
+              estimatedTimeRemaining: state.estimatedTime,
+              totalCost: state.cost,
+              liveGenerations: state.liveGenerations,
+            },
+            statusSeed
+          )
+
+          return {
+            ...applyRealtimeSnapshot(nextSnapshot),
+            highestStatusRevision: Math.max(state.highestStatusRevision, incomingRevision),
+          }
+        }),
+
+      upsertLiveGeneration: (item) =>
+        set((state) => {
+          const liveGenerations = mergeLiveGenerations(state.liveGenerations, [item])
+          return {
+            liveGenerations,
+            currentOperation: deriveCurrentOperation(liveGenerations),
+            shotProgress: deriveShotProgress(liveGenerations),
+          }
+        }),
+
+      clearRealtimeTransientState: () =>
+        set((state) => ({
+          liveGenerations: [],
+          checkpointRequired: null,
+          error: null,
+          errorSeverity: null,
+          estimatedTime: 0,
+          currentOperation: null,
+          shotProgress: {},
+          cost: state.cost,
+        })),
 
       // New actions for granular progress tracking
       onShotProgressUpdate: (shotId, status) => {
@@ -566,71 +565,22 @@ export const usePipelineStore = create<PipelineState>()(
             : [...state.completedStages, stage],
         })),
 
-      continueStage: async (projectId) => {
-        set({ error: null })
-        try {
-          const response = await fetch(`${API_BASE}/projects/${projectId}/pipeline/continue-stage`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...withAuthHeaders(),
-            },
-          })
-
-          if (!response.ok) {
-            const error = await response.json().catch(() => ({ detail: 'Failed to continue stage' }))
-            throw new Error(error.detail || error.message || `HTTP ${response.status}`)
-          }
-
-          get().addActivity({
-            type: 'success',
-            message: 'Continuing to next stage',
-          })
-        } catch (error) {
-          const message = error instanceof Error ? error.message : 'Failed to continue stage'
-          set({ error: message })
-          get().addActivity({
-            type: 'error',
-            message,
-          })
-          throw error
-        }
-      },
-
-      extendScope: async (projectId, targetStage) => {
-        set({ error: null })
-        try {
-          const response = await fetch(`${API_BASE}/projects/${projectId}/pipeline/extend-scope`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...withAuthHeaders(),
-            },
-            body: JSON.stringify({ target_stage: targetStage }),
-          })
-
-          if (!response.ok) {
-            const error = await response.json().catch(() => ({ detail: 'Failed to extend scope' }))
-            throw new Error(error.detail || error.message || `HTTP ${response.status}`)
-          }
-
-          get().addActivity({
-            type: 'success',
-            message: `Scope extended to ${targetStage}`,
-          })
-        } catch (error) {
-          const message = error instanceof Error ? error.message : 'Failed to extend scope'
-          set({ error: message })
-          get().addActivity({
-            type: 'error',
-            message,
-          })
-          throw error
-        }
-      },
-
       reset: () => set(initialState),
     }),
     { name: 'PipelineStore' }
   )
 )
+
+// ============================================================================
+// Selectors — use these instead of subscribing to the full store
+// ============================================================================
+export const selectIsRunning = (s: PipelineState) => s.isRunning
+export const selectProgress = (s: PipelineState) => s.progress
+export const selectCurrentPhase = (s: PipelineState) => s.currentPhase
+export const selectStatus = (s: PipelineState) => s.status
+export const selectShotProgress = (s: PipelineState) => s.shotProgress
+export const selectCurrentOperation = (s: PipelineState) => s.currentOperation
+export const selectCheckpointData = (s: PipelineState) => s.checkpointData
+export const selectLiveGenerations = (s: PipelineState) => s.liveGenerations
+export const selectScope = (s: PipelineState) => s.scope
+export const selectCurrentStage = (s: PipelineState) => s.currentStage

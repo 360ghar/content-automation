@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useMemo } from 'react'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import type {
@@ -19,6 +19,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react'
+import { useClipboard } from '../../hooks/useClipboard'
 
 interface ArtifactInspectorProps {
   details: ProjectDetails
@@ -33,30 +34,15 @@ type ResolvedInspectorItem =
   | { type: 'asset'; value: AssetDetails }
   | { type: 'shot'; value: ShotDetails }
 
-const STATUS_VARIANTS: Record<string, 'default' | 'success' | 'warning' | 'error' | 'info'> = {
-  completed: 'success',
-  complete: 'success',
-  passed: 'success',
-  generating: 'info',
-  in_progress: 'info',
-  running: 'info',
-  checkpoint: 'warning',
-  failed: 'error',
-}
+import { statusVariant } from '@/lib/statusVariant'
 
 const CopyButton: React.FC<{ text: string }> = ({ text }) => {
-  const [copied, setCopied] = useState(false)
-
-  const handleCopy = async () => {
-    await navigator.clipboard.writeText(text)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1500)
-  }
+  const { copy, copied } = useClipboard(1500)
 
   return (
     <button
       type="button"
-      onClick={handleCopy}
+      onClick={() => copy(text)}
       className="rounded-lg p-2 text-surface-500 transition-colors hover:bg-surface-100 hover:text-surface-700 dark:text-surface-400 dark:hover:bg-surface-800 dark:hover:text-surface-200"
       title={copied ? 'Copied' : 'Copy'}
     >
@@ -94,13 +80,35 @@ function resolveSelection(
   }
 
   if (selection.type === 'artifact') {
-    const artifact = details.livePacket.artifacts.find((item) => item.id === selection.id)
-    return artifact ? { type: 'artifact', value: artifact } : null
+    // Search live artifacts first, then fall back to completed phase outputs
+    const liveArtifact = details.livePacket.artifacts.find((item) => item.id === selection.id)
+    if (liveArtifact) return { type: 'artifact', value: liveArtifact }
+
+    // When the pipeline completes, livePacket.artifacts may be cleared.
+    // Search phase outputs for artifacts that were persisted there.
+    for (const phase of details.phases) {
+      const outputs = phase.outputs ?? {}
+      for (const value of Object.values(outputs)) {
+        if (Array.isArray(value)) {
+          const found = value.find(
+            (item): item is ProjectArtifact =>
+              item != null && typeof item === 'object' && 'id' in item && (item as { id: string }).id === selection.id
+          )
+          if (found) return { type: 'artifact', value: found }
+        }
+      }
+    }
+
+    return null
   }
 
   if (selection.type === 'asset') {
     const asset = details.assets.find((item) => item.id === selection.id)
     return asset ? { type: 'asset', value: asset } : null
+  }
+
+  if (selection.type === 'prompt') {
+    return null
   }
 
   const shot = details.shots.find((item) => item.id === selection.id)
@@ -180,8 +188,7 @@ function ArtifactPanel({ artifact }: { artifact: ProjectArtifact }) {
         </section>
       )}
 
-      {kind === 'json' && renderMetadata(artifact.metadata)}
-      {kind !== 'json' && renderMetadata(artifact.metadata)}
+      {renderMetadata(artifact.metadata)}
     </div>
   )
 }
@@ -227,6 +234,7 @@ function AssetPanel({ asset }: { asset: AssetDetails }) {
 
 function ShotPanel({ shot }: { shot: ShotDetails }) {
   const promptText = shot.prompt.text || shot.actionDescription || ''
+  const qcResult = shot.videoAsset?.qcResult || shot.frameAsset?.qcResult
 
   return (
     <div className="space-y-5">
@@ -241,6 +249,23 @@ function ShotPanel({ shot }: { shot: ShotDetails }) {
           <div className="text-xs uppercase tracking-wide text-surface-500 dark:text-surface-400">Duration</div>
           <div className="mt-1 text-sm font-medium text-surface-800 dark:text-surface-200">{shot.duration}s</div>
         </div>
+        {shot.cameraMovement && (
+          <div className="rounded-2xl border border-surface-200 p-4 dark:border-surface-800">
+            <div className="text-xs uppercase tracking-wide text-surface-500 dark:text-surface-400">Camera</div>
+            <div className="mt-1 text-sm font-medium text-surface-800 dark:text-surface-200">{shot.cameraMovement}</div>
+          </div>
+        )}
+        {qcResult && (
+          <div className="rounded-2xl border border-surface-200 p-4 dark:border-surface-800">
+            <div className="text-xs uppercase tracking-wide text-surface-500 dark:text-surface-400">QC</div>
+            <div className="mt-1 flex items-center gap-3">
+              <div className="text-sm font-medium text-surface-800 dark:text-surface-200">{qcResult.score}</div>
+              <Badge variant={qcResult.passed ? 'success' : 'error'}>
+                {qcResult.passed ? 'Passed' : 'Failed'}
+              </Badge>
+            </div>
+          </div>
+        )}
       </section>
 
       {promptText && (
@@ -339,7 +364,7 @@ export const ArtifactInspector: React.FC<ArtifactInspectorProps> = ({
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <Badge variant={STATUS_VARIANTS[status] || 'default'}>{status}</Badge>
+          <Badge variant={statusVariant(status)}>{status}</Badge>
           <Badge variant="default">{resolvedItem.type}</Badge>
         </div>
       </div>

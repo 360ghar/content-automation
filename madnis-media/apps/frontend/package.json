@@ -7,13 +7,14 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "test": "tsc --noEmit",
-    "test:boundary-status": "node --experimental-transform-types --test src/hooks/pipelineRealtimeState.test.ts src/pages/pipelineDashboardState.test.ts",
+    "test:boundary-status": "node --experimental-transform-types --test src/hooks/pipelineRealtimeState.test.ts src/pages/pipelineDashboardState.test.ts src/project-workspace/state.test.ts src/services/projectDetailsService.test.ts src/services/api.test.ts src/services/authService.test.ts src/services/websocketService.test.ts src/components/dashboard/projectSetupFormState.test.ts",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "preview": "vite preview",
     "clean": "rm -rf dist node_modules"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.39.0",
+    "@madnis-media/contracts": "*",
     "@madnis-media/shared": "*",
     "@radix-ui/react-checkbox": "^1.3.2",
     "@radix-ui/react-dialog": "^1.1.2",

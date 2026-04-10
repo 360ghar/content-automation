@@ -1,5 +1,6 @@
 import { api } from './api'
-import type { Project, ProjectStatus } from '@madnis-media/shared'
+import type { Project, ProjectConfig, ProjectStatus } from '@madnis-media/shared'
+import { normalizeProject } from '@/lib/projectNormalization'
 
 export interface ProjectFilters {
   status?: ProjectStatus
@@ -18,27 +19,36 @@ interface PaginatedResponse<T> {
   totalPages: number
 }
 
-function normalizeProject(raw: Record<string, unknown>): Project {
-  return {
-    id: String(raw.id || ''),
-    name: String(raw.name || ''),
-    description: (raw.description as string | null) ?? null,
-    status: String(raw.status || 'draft') as ProjectStatus,
-    created_at: String(raw.created_at || new Date().toISOString()),
-    updated_at: String(raw.updated_at || new Date().toISOString()),
-  }
-}
-
 export interface CreateProjectData {
   name: string
   description?: string
   domain_id?: string
+  aspect_ratio?: string
+  resolution?: string
+  frame_rate?: number
+  target_duration?: number | null
+  target_stage?: string
+  skip_audio?: boolean
+  qc_required?: boolean
+  require_approval?: boolean
 }
 
 export interface UpdateProjectData {
   name?: string
   description?: string
   status?: ProjectStatus
+  aspect_ratio?: string
+  resolution?: string
+  frame_rate?: number
+  target_duration?: number | null
+  target_stage?: string
+  skip_audio?: boolean
+  qc_required?: boolean
+  require_approval?: boolean
+}
+
+export interface ProjectConfigDefaultsResponse {
+  config: ProjectConfig
 }
 
 export interface ProjectStats {
@@ -122,6 +132,11 @@ export const projectService = {
   async duplicateProject(id: string): Promise<Project> {
     const payload = await api.post<Record<string, unknown>>(`/projects/${id}/duplicate`)
     return normalizeProject(payload)
+  },
+
+  async getDefaultConfig(): Promise<ProjectConfig> {
+    const payload = await api.get<ProjectConfigDefaultsResponse>('/projects/default-config')
+    return payload.config
   },
 
   async getProjectStats(id: string): Promise<ProjectStats> {

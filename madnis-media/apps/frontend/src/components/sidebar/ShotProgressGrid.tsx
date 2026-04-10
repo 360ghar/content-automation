@@ -44,6 +44,33 @@ const statusConfig = {
   },
 }
 
+type DisplayShotStatus = keyof typeof statusConfig
+
+function toDisplayShotStatus(status: ShotProgress['status']): DisplayShotStatus {
+  switch (status) {
+    case 'running':
+    case 'paused':
+    case 'generating':
+    case 'processing':
+    case 'regenerating':
+      return 'generating'
+    case 'complete':
+    case 'completed':
+    case 'approved':
+      return 'complete'
+    case 'rejected':
+    case 'cancelled':
+    case 'failed':
+      return 'failed'
+    case 'qc':
+      return 'qc'
+    case 'pending':
+    case 'pending_approval':
+    default:
+      return 'pending'
+  }
+}
+
 export const ShotProgressGrid: React.FC<ShotProgressGridProps> = ({
   shots,
   totalShots = 8,
@@ -71,9 +98,8 @@ export const ShotProgressGrid: React.FC<ShotProgressGridProps> = ({
     qc: 0,
   }
   Object.values(shots).forEach((shot) => {
-    if (shot.status in statusCounts) {
-      statusCounts[shot.status]++
-    }
+    const displayStatus = toDisplayShotStatus(shot.status)
+    statusCounts[displayStatus]++
   })
 
   return (
@@ -104,7 +130,7 @@ export const ShotProgressGrid: React.FC<ShotProgressGridProps> = ({
       <div className="grid grid-cols-8 gap-1">
         {shotNumbers.map((num, index) => {
           const status = getShotStatus(index)
-          const config = statusConfig[status]
+          const config = statusConfig[toDisplayShotStatus(status)]
           const shotId = shotIds[index]
           const isClickable = onShotClick && shotId
 

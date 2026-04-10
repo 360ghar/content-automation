@@ -8,15 +8,24 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from app.agents import IdeaDocument, IdeationAgent
-from app.db import ChatRepository
+from app.db import ChatRepository, get_project_repository
 from app.pipeline.orchestrator import (
     get_pipeline_orchestrator,
     get_pipeline_status,
     start_pipeline_for_project,
 )
+from app.pipeline.phases import Phase
+from app.pipeline.readiness import evaluate_pipeline_readiness, resolve_pipeline_scope
+from app.utils.artifact_streaming import (
+    SnapshotArtifactStreamHandler,
+)
+from app.utils.artifact_streaming import (
+    make_snapshot_artifact_stream_handler as build_snapshot_artifact_stream_handler,
+)
 from app.utils.websocket import (
     PIPELINE_ERROR,
     emit_artifact_complete,
+    emit_artifact_delta,
     emit_artifact_upsert,
     emit_pipeline_event,
     emit_processing_log,
@@ -25,35 +34,20 @@ from app.utils.websocket import (
 logger = logging.getLogger(__name__)
 
 
-def _clip_preview_text(value: Any, limit: int = 320) -> str | None:
-    text = str(value or "").strip()
-    if not text:
-        return None
-    if len(text) <= limit:
-        return text
-    return f"{text[: limit - 1].rstrip()}…"
-
-
-async def _emit_stream_preview(
+def make_snapshot_artifact_stream_handler(
+    *,
     project_id: str,
     artifact_id: str,
     phase: str,
     title: str,
-    preview: str,
-) -> None:
-    if not preview:
-        return
-    await emit_artifact_upsert(
-        project_id,
-        {
-            "id": artifact_id,
-            "phase": phase,
-            "title": title,
-            "status": "generating",
-            "artifact_kind": "text",
-            "preview_text": _clip_preview_text(preview),
-            "full_text": preview,
-        },
+) -> SnapshotArtifactStreamHandler:
+    return build_snapshot_artifact_stream_handler(
+        project_id=project_id,
+        artifact_id=artifact_id,
+        phase=phase,
+        title=title,
+        emit_artifact_delta=emit_artifact_delta,
+        emit_artifact_upsert=emit_artifact_upsert,
     )
 
 
@@ -105,28 +99,34 @@ class IdeationChatService:
                 )
                 # Stream analysis to WebSocket via artifact events
                 analysis_artifact_id = f"artifact:chat:analysis:{project_id_str[:8]}"
-                await emit_artifact_upsert(project_id_str, {
-                    "id": analysis_artifact_id,
-                    "phase": "ideation",
-                    "title": "Analyzing your idea...",
-                    "status": "generating",
-                    "artifact_kind": "text",
-                })
+                await emit_artifact_upsert(
+                    project_id_str,
+                    {
+                        "id": analysis_artifact_id,
+                        "phase": "ideation",
+                        "title": "Analyzing your idea...",
+                        "status": "generating",
+                        "artifact_kind": "text",
+                    },
+                )
 
-                async def _analysis_ws_handler(chunk: str) -> None:
-                    await _emit_stream_preview(
-                        project_id_str,
-                        analysis_artifact_id,
-                        "ideation",
-                        "Analyzing your idea...",
-                        chunk,
-                    )
-
-                idea_doc = await agent.analyze_idea(initial_idea, stream_handler=_analysis_ws_handler)
-                await emit_artifact_complete(project_id_str, analysis_artifact_id, {
-                    "title": "Idea Analysis",
-                    "status": "complete",
-                })
+                idea_doc = await agent.analyze_idea(
+                    initial_idea,
+                    stream_handler=make_snapshot_artifact_stream_handler(
+                        project_id=project_id_str,
+                        artifact_id=analysis_artifact_id,
+                        phase="ideation",
+                        title="Analyzing your idea...",
+                    ),
+                )
+                await emit_artifact_complete(
+                    project_id_str,
+                    analysis_artifact_id,
+                    {
+                        "title": "Idea Analysis",
+                        "status": "complete",
+                    },
+                )
                 logger.info("Ideation: initial analysis complete for project %s", project_id_str)
             else:
                 idea_doc = IdeaDocument(**idea_doc_data)
@@ -148,30 +148,35 @@ class IdeationChatService:
                 )
                 # Stream update to WebSocket
                 update_artifact_id = f"artifact:chat:update:{project_id_str[:8]}"
-                await emit_artifact_upsert(project_id_str, {
-                    "id": update_artifact_id,
-                    "phase": "ideation",
-                    "title": "Refining your idea...",
-                    "status": "generating",
-                    "artifact_kind": "text",
-                })
-
-                async def _update_ws_handler(chunk: str) -> None:
-                    await _emit_stream_preview(
-                        project_id_str,
-                        update_artifact_id,
-                        "ideation",
-                        "Refining your idea...",
-                        chunk,
-                    )
+                await emit_artifact_upsert(
+                    project_id_str,
+                    {
+                        "id": update_artifact_id,
+                        "phase": "ideation",
+                        "title": "Refining your idea...",
+                        "status": "generating",
+                        "artifact_kind": "text",
+                    },
+                )
 
                 idea_doc = await agent.update_idea_document(
-                    idea_doc, user_content, stream_handler=_update_ws_handler,
+                    idea_doc,
+                    user_content,
+                    stream_handler=make_snapshot_artifact_stream_handler(
+                        project_id=project_id_str,
+                        artifact_id=update_artifact_id,
+                        phase="ideation",
+                        title="Refining your idea...",
+                    ),
                 )
-                await emit_artifact_complete(project_id_str, update_artifact_id, {
-                    "title": "Idea Update",
-                    "status": "complete",
-                })
+                await emit_artifact_complete(
+                    project_id_str,
+                    update_artifact_id,
+                    {
+                        "title": "Idea Update",
+                        "status": "complete",
+                    },
+                )
 
             passed, gaps = await agent.check_confidence(idea_doc)
             logger.info(
@@ -192,30 +197,35 @@ class IdeationChatService:
             if not passed:
                 # Stream questions generation to WebSocket
                 questions_artifact_id = f"artifact:chat:questions:{project_id_str[:8]}"
-                await emit_artifact_upsert(project_id_str, {
-                    "id": questions_artifact_id,
-                    "phase": "ideation",
-                    "title": "Preparing clarification questions...",
-                    "status": "generating",
-                    "artifact_kind": "text",
-                })
-
-                async def _questions_ws_handler(chunk: str) -> None:
-                    await _emit_stream_preview(
-                        project_id_str,
-                        questions_artifact_id,
-                        "ideation",
-                        "Preparing clarification questions...",
-                        chunk,
-                    )
+                await emit_artifact_upsert(
+                    project_id_str,
+                    {
+                        "id": questions_artifact_id,
+                        "phase": "ideation",
+                        "title": "Preparing clarification questions...",
+                        "status": "generating",
+                        "artifact_kind": "text",
+                    },
+                )
 
                 questions = await agent.generate_questions(
-                    idea_doc, max_questions=5, stream_handler=_questions_ws_handler,
+                    idea_doc,
+                    max_questions=5,
+                    stream_handler=make_snapshot_artifact_stream_handler(
+                        project_id=project_id_str,
+                        artifact_id=questions_artifact_id,
+                        phase="ideation",
+                        title="Preparing clarification questions...",
+                    ),
                 )
-                await emit_artifact_complete(project_id_str, questions_artifact_id, {
-                    "title": "Clarification Questions",
-                    "status": "complete",
-                })
+                await emit_artifact_complete(
+                    project_id_str,
+                    questions_artifact_id,
+                    {
+                        "title": "Clarification Questions",
+                        "status": "complete",
+                    },
+                )
                 question_payload = [q.model_dump() for q in questions]
                 base_context["pending_questions"] = question_payload
                 await orchestrator.update_context(project_id, base_context)
@@ -258,34 +268,75 @@ class IdeationChatService:
 
             # Stream creative brief generation to WebSocket
             brief_artifact_id = f"artifact:chat:brief:{project_id_str[:8]}"
-            await emit_artifact_upsert(project_id_str, {
-                "id": brief_artifact_id,
-                "phase": "ideation",
-                "title": "Drafting creative brief...",
-                "status": "generating",
-                "artifact_kind": "text",
-            })
-
-            async def _brief_ws_handler(chunk: str) -> None:
-                await _emit_stream_preview(
-                    project_id_str,
-                    brief_artifact_id,
-                    "ideation",
-                    "Drafting creative brief...",
-                    chunk,
-                )
+            await emit_artifact_upsert(
+                project_id_str,
+                {
+                    "id": brief_artifact_id,
+                    "phase": "ideation",
+                    "title": "Drafting creative brief...",
+                    "status": "generating",
+                    "artifact_kind": "text",
+                },
+            )
 
             brief = await agent.generate_creative_brief(
-                idea_doc, stream_handler=_brief_ws_handler,
+                idea_doc,
+                stream_handler=make_snapshot_artifact_stream_handler(
+                    project_id=project_id_str,
+                    artifact_id=brief_artifact_id,
+                    phase="ideation",
+                    title="Drafting creative brief...",
+                ),
             )
-            await emit_artifact_complete(project_id_str, brief_artifact_id, {
-                "title": "Creative Brief",
-                "status": "complete",
-            })
+            await emit_artifact_complete(
+                project_id_str,
+                brief_artifact_id,
+                {
+                    "title": "Creative Brief",
+                    "status": "complete",
+                },
+            )
             logger.info("Ideation: creative brief generated for project %s", project_id_str)
             base_context["creative_brief"] = brief.model_dump()
             base_context["pending_questions"] = []
             await orchestrator.update_context(project_id, base_context)
+
+            project_repo = get_project_repository()
+            project = await project_repo.get_by_id(project_id)
+            target_stage, skip_audio, qc_required, require_approval = resolve_pipeline_scope(
+                project.get("user_preferences") if isinstance(project, dict) else None
+            )
+            readiness = evaluate_pipeline_readiness(
+                project_id=project_id,
+                target_stage=target_stage,
+                skip_audio=skip_audio,
+                qc_required=qc_required,
+                require_approval=require_approval,
+            )
+            if not readiness.ready:
+                readiness_payload = readiness.model_dump(mode="json")
+                await emit_processing_log(
+                    project_id_str,
+                    "warning",
+                    (
+                        "Creative brief is ready, but pipeline start is blocked by "
+                        "environment readiness"
+                    ),
+                    readiness_payload,
+                )
+                return IdeationChatResult(
+                    assistant_content=(
+                        "The creative brief is ready, but pipeline start is blocked until the "
+                        "video generation environment is configured."
+                    ),
+                    metadata={
+                        "type": "brief_ready_blocked",
+                        "total_confidence": idea_doc.total_confidence,
+                        "creative_brief": brief.model_dump(),
+                        "pipeline_started": False,
+                        "pipeline_readiness": readiness_payload,
+                    },
+                )
 
             started_pipeline = await self._start_pipeline_if_needed(project_id, base_context)
             logger.info(
@@ -355,25 +406,52 @@ class IdeationChatService:
                 },
             )
 
-    async def _conversation_history(self, project_id: UUID) -> list[dict[str, str]]:
+    async def _conversation_history(self, project_id: UUID) -> list[dict[str, Any]]:
         rows = await self.chat_repo.get_conversation_context(project_id, limit=20)
-        history: list[dict[str, str]] = []
+        history: list[dict[str, Any]] = []
         for row in rows:
             role = str(row.get("role") or "assistant")
             content = str(row.get("content") or "")
             if not content:
                 continue
-            history.append({"role": role, "content": content})
+            metadata = row.get("metadata")
+            entry: dict[str, Any] = {"role": role, "content": content}
+            if isinstance(metadata, dict) and metadata:
+                entry["metadata"] = metadata
+            history.append(entry)
         return history
 
     async def _start_pipeline_if_needed(self, project_id: UUID, context: dict[str, Any]) -> bool:
         status = await get_pipeline_status(project_id)
-        if status and status.status in {"running", "checkpoint", "paused"}:
-            return False
+        if status:
+            if status.status == "running":
+                return False
+            if status.status in {"checkpoint", "paused"}:
+                try:
+                    await get_pipeline_orchestrator().resume_pipeline(project_id)
+                except (ValueError, RuntimeError) as exc:
+                    if "already running" in str(exc).lower():
+                        logger.debug(
+                            "Pipeline already running (concurrent resume)",
+                            extra={"project_id": str(project_id)},
+                        )
+                        return False
+                    raise
+                return True
 
-        await start_pipeline_for_project(
-            project_id,
-            initial_idea=str(context.get("initial_idea") or ""),
-            context=context,
-        )
+        try:
+            await start_pipeline_for_project(
+                project_id,
+                initial_idea=str(context.get("initial_idea") or ""),
+                context=context,
+                start_phase=Phase.SCRIPT_GENERATION,
+            )
+        except (ValueError, RuntimeError) as exc:
+            if "already running" in str(exc).lower():
+                logger.debug(
+                    "Pipeline already running (concurrent start)",
+                    extra={"project_id": str(project_id)},
+                )
+                return False
+            raise
         return True

@@ -1,12 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import suppress
 from typing import Any
 
-from fastapi import Depends, HTTPException, Request, status
-from gotrue.errors import AuthApiError
 from supabase import Client, create_client
+from supabase_auth.errors import AuthApiError
 
 from app.core.config import settings
 from app.core.exceptions import (
@@ -15,6 +15,8 @@ from app.core.exceptions import (
     InvalidCredentialsError,
     InvalidTokenError,
     ResetTokenExpiredError,
+    StorageConfigurationError,
+    StorageError,
     UserAlreadyExistsError,
 )
 
@@ -38,12 +40,27 @@ class SupabaseClient:
         if not settings.SUPABASE_URL or not settings.SUPABASE_KEY:
             raise ValueError("Supabase URL and Key must be configured")
 
-        self._client = create_client(settings.SUPABASE_URL, settings.SUPABASE_KEY)
+        self._client = self._create_anon_client()
         logger.info("Supabase client initialized")
 
         if settings.SUPABASE_SERVICE_KEY:
             self._admin_client = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_KEY)
             logger.info("Supabase admin client initialized")
+
+    def _create_anon_client(self) -> Client:
+        if not settings.SUPABASE_URL or not settings.SUPABASE_KEY:
+            raise ValueError("Supabase URL and Key must be configured")
+        return create_client(settings.SUPABASE_URL, settings.SUPABASE_KEY)
+
+    @staticmethod
+    def _session_payload(session: Any, user: Any) -> dict[str, Any]:
+        return {
+            "access_token": getattr(session, "access_token", None),
+            "refresh_token": getattr(session, "refresh_token", None),
+            "expires_in": getattr(session, "expires_in", None),
+            "expires_at": getattr(session, "expires_at", None),
+            "user": user.model_dump() if user is not None else None,
+        }
 
     @property
     def client(self) -> Client:
@@ -62,14 +79,14 @@ class SupabaseClient:
         return self._admin_client
 
     def create_user_scoped_client(self, access_token: str) -> Client:
-        scoped_client = create_client(settings.SUPABASE_URL, settings.SUPABASE_KEY)
+        scoped_client = self._create_anon_client()
         scoped_client.postgrest.auth(access_token)
         return scoped_client
 
     async def get_user(self, token: str) -> dict[str, Any]:
         try:
-            logger.debug("Fetching user from Supabase token")
-            response = self.client.auth.get_user(token)
+            auth_client = self._create_anon_client().auth
+            response = await asyncio.to_thread(auth_client.get_user, token)
             if response is None:
                 raise InvalidTokenError(message="Invalid token payload")
             if response.user is None:
@@ -84,16 +101,14 @@ class SupabaseClient:
     async def sign_in(self, email: str, password: str) -> dict[str, Any]:
         try:
             logger.debug("Supabase sign in", extra={"email": email.lower()})
-            response = self.client.auth.sign_in_with_password(
-                {"email": email, "password": password}
+            auth_client = self._create_anon_client().auth
+            response = await asyncio.to_thread(
+                auth_client.sign_in_with_password,
+                {"email": email, "password": password},
             )
             if response.session is None or response.user is None:
                 raise InvalidCredentialsError()
-            return {
-                "access_token": response.session.access_token,
-                "refresh_token": response.session.refresh_token,
-                "user": response.user.model_dump(),
-            }
+            return self._session_payload(response.session, response.user)
         except AuthApiError as e:
             # Check for email not confirmed error
             if "email_not_confirmed" in str(e).lower():
@@ -114,14 +129,21 @@ class SupabaseClient:
     async def sign_up(self, email: str, password: str) -> dict[str, Any]:
         try:
             logger.debug("Supabase sign up", extra={"email": email.lower()})
-            response = self.client.auth.sign_up({"email": email, "password": password})
+            auth_client = self._create_anon_client().auth
+            response = await asyncio.to_thread(
+                auth_client.sign_up,
+                {"email": email, "password": password},
+            )
             # Check if session was created (email confirmation disabled)
             # or if user needs to confirm email (no session)
             session_created = response.session is not None
-            return {
+            payload = {
                 "user": response.user.model_dump() if response.user else None,
                 "session_created": session_created,
             }
+            if response.session is not None:
+                payload.update(self._session_payload(response.session, response.user))
+            return payload
         except AuthApiError as e:
             detail = str(e).lower()
             if "already" in detail and "registered" in detail:
@@ -150,8 +172,8 @@ class SupabaseClient:
         """Resend email confirmation to user."""
         try:
             logger.debug("Resending confirmation email", extra={"email": email.lower()})
-            auth_client: Any = self.client.auth
-            auth_client.resend_email({"email": email, "type": "signup"})
+            auth_client: Any = self._create_anon_client().auth
+            await asyncio.to_thread(auth_client.resend_email, {"email": email, "type": "signup"})
             return {"message": "Confirmation email sent"}
         except Exception:
             logger.warning(
@@ -168,16 +190,33 @@ class SupabaseClient:
     async def sign_out(self, token: str) -> None:
         try:
             logger.debug("Signing out Supabase session")
-            auth_client: Any = (
-                self.admin_client.auth if settings.SUPABASE_SERVICE_KEY else self.client.auth
+            if self._admin_client is not None:
+                auth_client = self._admin_client.auth
+                await asyncio.to_thread(auth_client.admin.sign_out, token, "session")
+            else:
+                logger.info(
+                    "Supabase admin client unavailable; logout acknowledged without revocation"
+                )
+        except AuthApiError as e:
+            # Auth API errors (e.g. expired/invalid token) are safe to swallow
+            logger.warning(
+                "Supabase sign out failed (session may already be expired)",
+                extra={"error": str(e)},
             )
-            auth_client.admin.sign_out(token, "global")
+        except (ConnectionError, OSError, TimeoutError) as e:
+            # Transient network errors should not block logout
+            logger.warning(
+                "Supabase sign out failed due to network error",
+                extra={"error": str(e)},
+            )
         except Exception as e:
-            logger.warning("Supabase sign out failed", extra={"error": str(e)})
-            raise AuthenticationError(
-                message="Logout failed",
-                error_code="AUTH_LOGOUT_FAILED",
-            ) from e
+            # Unexpected errors should propagate so callers can react
+            logger.error(
+                "Supabase sign out failed unexpectedly",
+                extra={"error": str(e)},
+                exc_info=True,
+            )
+            raise
 
     async def send_password_reset_email(
         self,
@@ -192,7 +231,8 @@ class SupabaseClient:
             options: dict[str, str] = {}
             if redirect_to:
                 options["redirect_to"] = redirect_to
-            self.client.auth.reset_password_for_email(email, options)
+            auth_client = self._create_anon_client().auth
+            await asyncio.to_thread(auth_client.reset_password_for_email, email, options)
         except AuthApiError as e:
             logger.warning(
                 "Supabase password reset request returned generic success",
@@ -206,17 +246,24 @@ class SupabaseClient:
         return {"message": "Password reset email sent if account exists"}
 
     async def reset_password(self, token: str, new_password: str) -> dict[str, Any]:
-        recovery_client = create_client(settings.SUPABASE_URL, settings.SUPABASE_KEY)
+        recovery_client = await asyncio.to_thread(
+            create_client,
+            settings.SUPABASE_URL,
+            settings.SUPABASE_KEY,
+        )
         try:
-            auth_response = recovery_client.auth.verify_otp(
+            auth_response = await asyncio.to_thread(
+                recovery_client.auth.verify_otp,
                 {
                     "token_hash": token,
                     "type": "recovery",
-                }
+                },
             )
         except AuthApiError as e:
             logger.warning("Supabase password reset token rejected", extra={"error": str(e)})
-            raise ResetTokenExpiredError() from e
+            raise ResetTokenExpiredError(
+                message="Reset link has expired. Please request a new one."
+            ) from e
         except Exception as e:
             logger.exception("Supabase password reset verification failed")
             raise AuthenticationError(
@@ -228,7 +275,10 @@ class SupabaseClient:
             raise ResetTokenExpiredError()
 
         try:
-            user_response = recovery_client.auth.update_user({"password": new_password})
+            user_response = await asyncio.to_thread(
+                recovery_client.auth.update_user,
+                {"password": new_password},
+            )
         except AuthApiError as e:
             logger.warning("Supabase password update rejected", extra={"error": str(e)})
             raise AuthenticationError(
@@ -243,20 +293,22 @@ class SupabaseClient:
             ) from e
         finally:
             with suppress(Exception):
-                recovery_client.auth.sign_out()
+                await asyncio.to_thread(recovery_client.auth.sign_out)
 
         return user_response.user.model_dump()
 
     async def refresh_token(self, refresh_token: str) -> dict[str, Any]:
         try:
             logger.debug("Refreshing Supabase token")
-            response = self.client.auth.refresh_session(refresh_token)
+            auth_client = self._create_anon_client().auth
+            response = await asyncio.to_thread(auth_client.refresh_session, refresh_token)
             if response.session is None:
                 raise InvalidTokenError(message="Token refresh failed")
-            return {
-                "access_token": response.session.access_token,
-                "refresh_token": response.session.refresh_token,
-            }
+            payload = self._session_payload(response.session, getattr(response, "user", None))
+            if payload["user"] is None and payload["access_token"]:
+                with suppress(Exception):
+                    payload["user"] = await self.get_user(str(payload["access_token"]))
+            return payload
         except Exception as e:
             logger.warning("Supabase token refresh failed", extra={"error": str(e)})
             raise InvalidTokenError(message="Token refresh failed") from e
@@ -283,47 +335,72 @@ class SupabaseClient:
                 "Uploading file to Supabase storage",
                 extra={"bucket": bucket, "path": path, "bytes": len(file_data)},
             )
-            self.admin_client.storage.from_(bucket).upload(
-                path, file_data, {"content-type": content_type}
-            )
-            signed_payload = self.admin_client.storage.from_(bucket).create_signed_url(
+            storage_bucket = self.admin_client.storage.from_(bucket)
+            await asyncio.to_thread(
+                storage_bucket.upload,
                 path,
-                60 * 60 * 24 * 365,  # 1 year
+                file_data,
+                {"content-type": content_type},
+            )
+            signed_payload = await asyncio.to_thread(
+                storage_bucket.create_signed_url,
+                path,
+                60 * 60 * 24 * 365,
             )
             if isinstance(signed_payload, dict):
                 signed_url = signed_payload.get("signedURL") or signed_payload.get("signed_url")
                 if isinstance(signed_url, str) and signed_url:
                     return signed_url
-            return self.admin_client.storage.from_(bucket).get_public_url(path)
+            return await asyncio.to_thread(storage_bucket.get_public_url, path)
         except Exception as e:
             logger.exception(
                 "Supabase storage upload failed", extra={"bucket": bucket, "path": path}
             )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"File upload failed: {str(e)}",
-            )
+            raise StorageError(
+                message="File upload failed",
+                operation="upload",
+                bucket=bucket,
+                path=path,
+            ) from e
 
     async def delete_file(self, bucket: str, path: str) -> None:
         try:
             logger.info(
                 "Deleting file from Supabase storage", extra={"bucket": bucket, "path": path}
             )
-            self.admin_client.storage.from_(bucket).remove([path])
+            await asyncio.to_thread(self.admin_client.storage.from_(bucket).remove, [path])
         except Exception as e:
             logger.exception(
                 "Supabase storage deletion failed", extra={"bucket": bucket, "path": path}
             )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"File deletion failed: {str(e)}",
-            )
+            raise StorageError(
+                message="File deletion failed",
+                operation="delete",
+                bucket=bucket,
+                path=path,
+            ) from e
 
 
 supabase_client = SupabaseClient()
 
+# Module-level override registry (shared with app.db.repository).
+_SUPABASE_OVERRIDES: dict = {}
+
+
+def register_supabase_override(factory, override):
+    """Register an override for a Supabase factory function."""
+    _SUPABASE_OVERRIDES[factory] = override
+
+
+def clear_supabase_overrides():
+    """Remove all registered overrides (useful between test runs)."""
+    _SUPABASE_OVERRIDES.clear()
+
 
 def get_supabase() -> SupabaseClient:
+    override = _SUPABASE_OVERRIDES.get(get_supabase)
+    if override is not None:
+        return override()
     return supabase_client
 
 
@@ -331,45 +408,9 @@ get_supabase_client = get_supabase
 
 
 def get_supabase_admin() -> SupabaseClient:
+    override = _SUPABASE_OVERRIDES.get(get_supabase_admin)
+    if override is not None:
+        return override()
     if supabase_client._admin_client is None:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Admin client not configured",
-        )
+        raise StorageConfigurationError(message="Admin client not configured")
     return supabase_client
-
-
-async def get_current_user_id(
-    request: Request,
-    supabase: SupabaseClient = Depends(get_supabase),
-) -> str:
-    user = await get_current_user(request, supabase)
-    user_id = user.get("id")
-    if not user_id:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token payload",
-        )
-    return str(user_id)
-
-
-async def get_user_from_token(
-    token: str,
-    supabase: SupabaseClient | None = None,
-) -> dict[str, Any]:
-    client = supabase or get_supabase()
-    return await client.get_user(token)
-
-
-async def get_current_user(
-    request: Request,
-    supabase: SupabaseClient = Depends(get_supabase),
-) -> dict[str, Any]:
-    auth_header = request.headers.get("Authorization")
-    if not auth_header or not auth_header.startswith("Bearer "):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing or invalid Authorization header",
-        )
-    token = auth_header.split(" ")[1]
-    return await supabase.get_user(token)

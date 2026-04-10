@@ -1,2 +1,15 @@
 # Migration credentials
 .env.migrations.local
+
+# OS
+.DS_Store
+
+# Local tooling
+.claude/
+.factory/settings.json
+
+# Generated outputs
+logs/
+storage/
+repomix-output.xml
+video-creator-workspace/

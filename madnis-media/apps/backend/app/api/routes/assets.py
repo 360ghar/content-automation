@@ -2,11 +2,13 @@ import logging
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 from uuid import UUID
 
 import aiofiles
+import httpx
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.api.deps import CurrentUserId, Pagination
@@ -141,6 +143,8 @@ def _resolve_download_path(file_url: str) -> Path | None:
     if not file_url:
         return None
 
+    storage_base = Path(settings.STORAGE_PATH).resolve()
+
     if file_url.startswith("file://"):
         file_path = Path(file_url.removeprefix("file://"))
     elif file_url.startswith("/"):
@@ -148,18 +152,29 @@ def _resolve_download_path(file_url: str) -> Path | None:
     elif file_url.startswith("http://") or file_url.startswith("https://"):
         return None
     else:
-        file_path = Path(settings.STORAGE_PATH) / file_url
+        file_path = storage_base / file_url
 
-    if file_path.exists() and file_path.is_file():
-        return file_path
+    resolved = file_path.resolve()
+    if not resolved.is_relative_to(storage_base):
+        logger.warning(
+            "Path traversal attempt blocked",
+            extra={"file_url": file_url, "resolved": str(resolved)},
+        )
+        return None
+
+    if resolved.exists() and resolved.is_file():
+        return resolved
     return None
 
 
 def _normalize_upload_filename(filename: str | None) -> str:
     if not filename:
         return "upload.bin"
+    # Decode URL-encoded characters before sanitization to prevent path traversal
+    # e.g. %2e%2e%2f -> ../
+    decoded = unquote(filename)
     # Get just the filename without directory components
-    cleaned = Path(filename).name.strip()
+    cleaned = Path(decoded).name.strip()
     # Additional sanitization: remove any remaining path separators and null bytes
     cleaned = cleaned.replace("/", "_").replace("\\", "_").replace("\x00", "")
     # Remove leading dots to prevent hidden files
@@ -185,7 +200,7 @@ def _validate_file_magic_bytes(file_path: Path, claimed_content_type: str) -> bo
     """Validate that file magic bytes match the claimed content type.
 
     Returns True if validation passes or if no validation is available for the type.
-    Logs a warning if mismatch detected but doesn't reject the file.
+    Rejects files whose signature does not match the claimed content type.
     """
     try:
         with open(file_path, "rb") as f:
@@ -208,7 +223,6 @@ def _validate_file_magic_bytes(file_path: Path, claimed_content_type: str) -> bo
             if claimed_content_type in {"video/mp4", "video/quicktime", "audio/mp4"}:
                 return True
 
-        # Log warning for mismatch but don't reject
         logger.warning(
             "File magic bytes don't match claimed content type",
             extra={
@@ -217,14 +231,22 @@ def _validate_file_magic_bytes(file_path: Path, claimed_content_type: str) -> bo
                 "header_hex": header[:16].hex() if header else None,
             },
         )
-        return True  # Allow through with warning
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Invalid file signature",
+        )
 
     except Exception as e:
+        if isinstance(e, HTTPException):
+            raise
         logger.warning(
             "Failed to validate file magic bytes",
             extra={"file_path": str(file_path), "error": str(e)},
         )
-        return True  # Allow through on validation error
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Invalid file signature",
+        ) from e
 
 
 async def _write_upload_to_storage(upload: UploadFile, target_file: Path) -> int:
@@ -391,18 +413,25 @@ async def upload_asset(
         extra={"asset_id": str(asset_id), "bytes": bytes_written, "content_type": content_type},
     )
 
-    updated = await asset_repo.update_asset(
-        asset_id,
-        {
-            "file_url": str(target_file),
-            "status": GenerationStatus.complete.value,
-            "metadata": {
-                "bytes": bytes_written,
-                "content_type": content_type,
-                "filename": filename,
+    try:
+        updated = await asset_repo.update_asset(
+            asset_id,
+            {
+                "file_url": str(target_file),
+                "status": GenerationStatus.complete.value,
+                "metadata": {
+                    "bytes": bytes_written,
+                    "content_type": content_type,
+                    "filename": filename,
+                },
             },
-        },
-    )
+        )
+    except Exception:
+        logger.error(
+            "Failed to update asset record after upload",
+            extra={"asset_id": str(asset_id)},
+        )
+        raise
 
     await sync_pipeline_asset_replacement(
         UUID(str(asset["project_id"])),
@@ -512,8 +541,18 @@ async def upload_asset_for_project(
             detail="Failed to store uploaded file",
         ) from e
 
-    # Validate magic bytes match claimed content type
-    _validate_file_magic_bytes(target_file, content_type)
+    # Validate magic bytes match claimed content type BEFORE marking complete.
+    # If validation fails, clean up the orphaned file and mark the asset failed.
+    try:
+        _validate_file_magic_bytes(target_file, content_type)
+    except Exception:
+        if target_file.exists():
+            try:
+                target_file.unlink()
+            except OSError:
+                pass
+        await asset_repo.update_asset(asset_id, {"status": GenerationStatus.failed.value})
+        raise
 
     created = await asset_repo.update_asset(
         asset_id,
@@ -550,13 +589,13 @@ async def upload_asset_for_project(
     )
 
 
-@router.get("/assets/{asset_id}/download")
+@router.get("/assets/{asset_id}/download", response_model=None)
 async def download_asset(
     asset_id: UUID,
     current_user_id: CurrentUserId,
     asset_repo: AssetRepository = Depends(get_asset_repository),
     project_repo: ProjectRepository = Depends(get_project_repository),
-) -> FileResponse:
+) -> FileResponse | StreamingResponse:
     logger.info(
         "Downloading asset", extra={"asset_id": str(asset_id), "user_id": str(current_user_id)}
     )
@@ -569,6 +608,33 @@ async def download_asset(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="No file available for download",
+        )
+
+    # Handle remote URLs by streaming the content through the backend
+    if file_url.startswith("http://") or file_url.startswith("https://"):
+        try:
+            async with httpx.AsyncClient(timeout=60, follow_redirects=True) as client:
+                response = await client.get(file_url)
+                response.raise_for_status()
+        except httpx.HTTPError as e:
+            logger.warning(
+                "Failed to fetch remote asset URL",
+                extra={"asset_id": str(asset_id), "file_url": file_url, "error": str(e)},
+            )
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Failed to fetch remote asset file",
+            )
+        content_type = response.headers.get("content-type", "application/octet-stream")
+        filename = asset.get("metadata", {}).get("filename") or f"asset_{asset_id}"
+
+        def _stream_remote():
+            yield response.content
+
+        return StreamingResponse(
+            _stream_remote(),
+            media_type=content_type,
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
 
     file_path = _resolve_download_path(file_url)

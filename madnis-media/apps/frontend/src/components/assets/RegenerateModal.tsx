@@ -17,8 +17,8 @@ interface RegenerateModalProps {
   open: boolean
   onClose: () => void
   asset: Asset
-  onRegenerate: (feedback?: string) => void
-  onEditPrompt?: (prompt: string) => void
+  onRegenerate: (feedback?: string) => Promise<void> | void
+  onEditPrompt?: (prompt: string) => Promise<void> | void
   onUploadReplacement?: (file: File) => void
 }
 
@@ -35,14 +35,36 @@ const RegenerateModal: React.FC<RegenerateModalProps> = ({
   const [mode, setMode] = useState<RegenerateMode>('feedback')
   const [feedback, setFeedback] = useState('')
   const [editedPrompt, setEditedPrompt] = useState(asset.prompt || '')
+  const [submitting, setSubmitting] = useState(false)
+  const [errorMessage, setErrorMessage] = useState<string | null>(null)
 
-  const handleSubmit = () => {
-    if (mode === 'feedback') {
-      onRegenerate(feedback)
-    } else if (mode === 'prompt' && onEditPrompt) {
-      onEditPrompt(editedPrompt)
+  const _extractErrorMessage = (err: unknown): string => {
+    if (err && typeof err === 'object') {
+      // Axios-style error with response data
+      const axiosErr = err as { response?: { data?: { detail?: string; message?: string } }; message?: string }
+      const detail = axiosErr.response?.data?.detail || axiosErr.response?.data?.message
+      if (detail) return String(detail)
+      if (axiosErr.message) return axiosErr.message
     }
-    onClose()
+    if (err instanceof Error) return err.message
+    return 'An unexpected error occurred. Please try again.'
+  }
+
+  const handleSubmit = async () => {
+    setErrorMessage(null)
+    setSubmitting(true)
+    try {
+      if (mode === 'feedback') {
+        await onRegenerate(feedback)
+      } else if (mode === 'prompt' && onEditPrompt) {
+        await onEditPrompt(editedPrompt)
+      }
+      onClose()
+    } catch (err: unknown) {
+      setErrorMessage(_extractErrorMessage(err))
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -248,8 +270,13 @@ const RegenerateModal: React.FC<RegenerateModalProps> = ({
           </div>
 
           <div className="px-6 py-4 border-t border-surface-200 dark:border-surface-800 bg-surface-50 dark:bg-surface-800/50">
+            {errorMessage && (
+              <p className="mb-3 text-sm text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/20 rounded-lg px-3 py-2">
+                {errorMessage}
+              </p>
+            )}
             <div className="flex items-center justify-between">
-              <Button variant="ghost" onClick={onClose}>
+              <Button variant="ghost" onClick={onClose} disabled={submitting}>
                 Cancel
               </Button>
               {mode !== 'upload' && (
@@ -257,7 +284,9 @@ const RegenerateModal: React.FC<RegenerateModalProps> = ({
                   variant="primary"
                   onClick={handleSubmit}
                   leftIcon={<RefreshCcw className="h-4 w-4" />}
+                  loading={submitting}
                   disabled={
+                    submitting ||
                     (mode === 'feedback' && !feedback.trim()) ||
                     (mode === 'prompt' && !editedPrompt.trim())
                   }

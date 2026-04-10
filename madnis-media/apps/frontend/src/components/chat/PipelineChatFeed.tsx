@@ -4,6 +4,7 @@ import { Badge } from '../ui/Badge'
 import { StageCompleteCard } from './StageCompleteCard'
 import { ImageSkeleton } from './ImageSkeleton'
 import { cn } from '@/lib/utils'
+import { buildPipelineChatScrollKey } from './pipelineChatFeedState'
 
 interface PipelineChatFeedProps {
   projectId: string
@@ -115,10 +116,11 @@ function ChatEntryRenderer({
 export function PipelineChatFeed({ projectId, aspectRatio, className }: PipelineChatFeedProps) {
   const entries = usePipelineChatStore((s) => s.entries)
   const bottomRef = useRef<HTMLDivElement>(null)
+  const scrollKey = buildPipelineChatScrollKey(entries)
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [entries.length])
+  }, [scrollKey])
 
   if (entries.length === 0) {
     return null

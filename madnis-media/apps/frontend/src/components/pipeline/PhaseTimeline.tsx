@@ -50,12 +50,14 @@ interface PhaseTimelineProps {
   currentPhase?: number
   onPhaseClick?: (phase: Phase) => void
   className?: string
+  compact?: boolean
 }
 
 const PhaseTimeline: React.FC<PhaseTimelineProps> = ({
   phases,
   onPhaseClick,
   className,
+  compact = false,
 }) => {
   return (
     <div className={cn('space-y-1', className)}>
@@ -73,8 +75,9 @@ const PhaseTimeline: React.FC<PhaseTimelineProps> = ({
                 onClick={() => onPhaseClick?.(phase)}
                 disabled={isPending}
                 className={cn(
-                  'relative w-10 h-10 rounded-full flex items-center justify-center transition-all duration-200',
+                  'relative rounded-full flex items-center justify-center transition-all duration-200',
                   'focus:outline-none focus:ring-2 focus:ring-offset-2',
+                  compact ? 'w-8 h-8' : 'w-10 h-10',
                   isCompleted && 'bg-success-500 text-white',
                   isInProgress && 'bg-primary-500 text-white ring-2 ring-primary-300 dark:ring-primary-700 ring-offset-2',
                   isPending && 'bg-surface-200 dark:bg-surface-700 text-surface-400 dark:text-surface-500 cursor-not-allowed',
@@ -98,7 +101,8 @@ const PhaseTimeline: React.FC<PhaseTimelineProps> = ({
               {!isLast && (
                 <div
                   className={cn(
-                    'w-0.5 h-8 mt-1',
+                    'w-0.5 mt-1',
+                    compact ? 'h-6' : 'h-8',
                     isCompleted ? 'bg-success-500' : 'bg-surface-200 dark:bg-surface-700'
                   )}
                 />
@@ -116,7 +120,8 @@ const PhaseTimeline: React.FC<PhaseTimelineProps> = ({
                 <div className="flex items-center justify-between">
                   <span
                     className={cn(
-                      'text-sm font-medium',
+                      'font-medium',
+                      compact ? 'text-xs' : 'text-sm',
                       isCompleted && 'text-success-700 dark:text-success-400',
                       isInProgress && 'text-primary-700 dark:text-primary-400',
                       isPending && 'text-surface-400 dark:text-surface-500',
@@ -125,11 +130,11 @@ const PhaseTimeline: React.FC<PhaseTimelineProps> = ({
                   >
                     {phase.name}
                   </span>
-                  {isCompleted && phase.duration && (
+                  {isCompleted && phase.duration && !compact && (
                     <span className="text-xs text-surface-500 dark:text-surface-400">{formatDuration(phase.duration)}</span>
                   )}
                 </div>
-                {isInProgress && (
+                {isInProgress && !compact && (
                   <div className="mt-2">
                     <div className="w-full h-1.5 bg-surface-200 dark:bg-surface-700 rounded-full overflow-hidden">
                       <div
@@ -140,10 +145,10 @@ const PhaseTimeline: React.FC<PhaseTimelineProps> = ({
                     <p className="text-xs text-surface-500 dark:text-surface-400 mt-1">{phase.description}</p>
                   </div>
                 )}
-                {isPending && (
+                {isPending && !compact && (
                   <p className="text-xs text-surface-400 dark:text-surface-500 mt-0.5">{phase.description}</p>
                 )}
-                {isFailed && (
+                {isFailed && !compact && (
                   <p className="text-xs text-error-500 dark:text-error-400 mt-0.5">Failed - Click to retry</p>
                 )}
               </button>
@@ -156,8 +161,8 @@ const PhaseTimeline: React.FC<PhaseTimelineProps> = ({
 }
 
 function formatDuration(seconds: number): string {
-  if (seconds < 60) return `${seconds}s`
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`
+  if (seconds < 60) return `${Math.floor(seconds)}s`
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${Math.floor(seconds % 60)}s`
   const hours = Math.floor(seconds / 3600)
   const minutes = Math.floor((seconds % 3600) / 60)
   return `${hours}h ${minutes}m`

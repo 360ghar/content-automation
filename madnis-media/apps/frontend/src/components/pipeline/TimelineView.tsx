@@ -44,15 +44,7 @@ const PHASE_LABELS: Record<string, string> = {
   assembly_export: 'Assembly & Export',
 }
 
-const STATUS_VARIANTS: Record<string, 'default' | 'success' | 'warning' | 'error' | 'info'> = {
-  completed: 'success',
-  complete: 'success',
-  in_progress: 'info',
-  generating: 'info',
-  running: 'info',
-  checkpoint: 'warning',
-  failed: 'error',
-}
+import { statusVariant } from '@/lib/statusVariant'
 
 function getPhaseDisplayStatus(
   phase: PhaseDetails,
@@ -140,7 +132,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                       {PHASE_LABELS[phase.phase] || phase.phase}
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-3 text-sm text-surface-500 dark:text-surface-400">
-                      <Badge variant={STATUS_VARIANTS[status] || 'default'}>{status}</Badge>
+                      <Badge variant={statusVariant(status)}>{status}</Badge>
                       {phase.startedAt && (
                         <span className="inline-flex items-center gap-1">
                           <Clock className="h-3.5 w-3.5" />

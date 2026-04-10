@@ -1,12 +1,16 @@
-import { useAuthStore } from '@/stores/authStore'
-import { showToast } from '@/components/ui/Toast'
-import type { ApiError as ApiErrorContract } from '@/types'
+import { useAuthStore } from '../stores/authStore.ts'
+import type { ApiError as ApiErrorContract } from '../types/index.ts'
 
-export const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:3000/api'
+export const API_BASE = import.meta.env?.VITE_API_URL || 'http://localhost:8000'
 
 type ApiEnvelope<T> = { data: T }
 
 export function getStoredAuthToken(): string | null {
+  const sessionToken = useAuthStore.getState().session?.access_token
+  if (sessionToken) {
+    return sessionToken
+  }
+
   const authStorage = localStorage.getItem('auth-storage')
   if (!authStorage) return null
 
@@ -26,7 +30,7 @@ export function withAuthHeaders(headers?: HeadersInit): HeadersInit {
   }
 }
 
-export function unwrapResponseData<T>(payload: T | ApiEnvelope<T>): T {
+export function unwrapResponseData<T>(payload: T | ApiEnvelope<T> | unknown): T {
   if (
     payload &&
     typeof payload === 'object' &&
@@ -53,6 +57,37 @@ interface ParsedErrorPayload {
   details?: ApiErrorDetails
   statusCode: number
   requestId?: string
+}
+
+interface RequestMetadata {
+  url: string
+  init: RequestInit
+  retried?: boolean
+}
+
+const responseMetadataStore = {
+  map: new WeakMap<Response, RequestMetadata>(),
+}
+
+let refreshPromise: Promise<boolean> | null = null
+
+/**
+ * Recursively convert snake_case keys to camelCase.
+ * Handles nested objects and arrays. Leaves primitives untouched.
+ */
+export function snakeToCamel(obj: unknown): unknown {
+  if (Array.isArray(obj)) {
+    return obj.map(snakeToCamel)
+  }
+  if (obj !== null && typeof obj === 'object' && !(obj instanceof Date)) {
+    const result: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(obj as Record<string, unknown>)) {
+      const camelKey = key.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase())
+      result[camelKey] = snakeToCamel(value)
+    }
+    return result
+  }
+  return obj
 }
 
 class ApiClient {
@@ -107,14 +142,9 @@ class ApiClient {
     }
   }
 
-  private async handleResponse<T>(response: Response): Promise<T> {
-    let interceptedResponse = response
-    for (const interceptor of this.responseInterceptors) {
-      interceptedResponse = await interceptor(interceptedResponse)
-    }
-
-    if (!interceptedResponse.ok) {
-      const errorData = await this.parseErrorPayload(interceptedResponse)
+  private async parseResponse<T>(response: Response): Promise<T> {
+    if (!response.ok) {
+      const errorData = await this.parseErrorPayload(response)
       throw new ApiClientError(
         errorData.message,
         errorData.statusCode,
@@ -124,14 +154,14 @@ class ApiClient {
       )
     }
 
-    if (interceptedResponse.status === 204) {
+    if (response.status === 204) {
       return {} as T
     }
 
-    return interceptedResponse.json()
+    return response.json()
   }
 
-  async request<T>(endpoint: string, config: RequestConfig = {}): Promise<T> {
+  private async send(endpoint: string, config: RequestConfig = {}): Promise<Response> {
     let processedConfig = { ...config }
     for (const interceptor of this.interceptors) {
       processedConfig = interceptor(processedConfig)
@@ -141,21 +171,37 @@ class ApiClient {
     const url = this.buildUrl(endpoint, params)
 
     const token = getStoredAuthToken()
-    const headers: HeadersInit = {
-      'Content-Type': 'application/json',
-      ...restConfig.headers,
+    const headers = new Headers(restConfig.headers)
+    if (!(restConfig.body instanceof FormData) && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json')
     }
-
     if (token) {
-      (headers as Record<string, string>)['Authorization'] = `Bearer ${token}`
+      headers.set('Authorization', `Bearer ${token}`)
     }
 
-    const response = await fetch(url, {
+    const init: RequestInit = {
       ...restConfig,
       headers,
-    })
+    }
 
-    return this.handleResponse<T>(response)
+    const response = await fetch(url, init)
+    responseMetadataStore.map.set(response, { url, init, retried: false })
+
+    let interceptedResponse = response
+    for (const interceptor of this.responseInterceptors) {
+      interceptedResponse = await interceptor(interceptedResponse)
+    }
+
+    return interceptedResponse
+  }
+
+  async request<T>(endpoint: string, config: RequestConfig = {}): Promise<T> {
+    const response = await this.send(endpoint, config)
+    return this.parseResponse<T>(response)
+  }
+
+  async fetchResponse(endpoint: string, config: RequestConfig = {}): Promise<Response> {
+    return this.send(endpoint, config)
   }
 
   async get<T>(endpoint: string, params?: Record<string, string | number | boolean | undefined>): Promise<T> {
@@ -221,7 +267,8 @@ function isAuthFlowRequest(url: string): boolean {
     url.includes('/auth/forgot-password') ||
     url.includes('/auth/reset-password') ||
     url.includes('/auth/resend-confirmation') ||
-    url.includes('/auth/logout')
+    url.includes('/auth/logout') ||
+    url.includes('/auth/refresh')
   )
 }
 
@@ -231,29 +278,114 @@ function shouldHandleUnauthorizedResponse(response: Response): boolean {
   }
 
   const token = getStoredAuthToken()
-  if (!token || !response.url) {
+  const requestUrl = response.url || responseMetadataStore.map.get(response)?.url
+  if (!token || !requestUrl) {
     return false
   }
 
-  return !isAuthFlowRequest(response.url)
+  return !isAuthFlowRequest(requestUrl)
 }
 
-// Handle authenticated session expiry without hijacking login/signup failures.
-api.addResponseInterceptor((response) => {
-  if (shouldHandleUnauthorizedResponse(response)) {
-    useAuthStore.setState({
-      user: null,
-      session: null,
-      isAuthenticated: false,
-      isLoading: false,
-      error: null,
-      errorCode: null,
-      pendingVerificationEmail: null,
+function cloneHeadersWithAuthorization(existing: HeadersInit | undefined, token: string): Headers {
+  const headers = new Headers(existing)
+  headers.set('Authorization', `Bearer ${token}`)
+  return headers
+}
+
+function handleExpiredSession(): void {
+  useAuthStore.setState({
+    user: null,
+    session: null,
+    isAuthenticated: false,
+    isLoading: false,
+    error: null,
+    errorCode: null,
+    pendingVerificationEmail: null,
+    isRefreshing: false,
+  })
+  if (typeof document !== 'undefined') {
+    import('../components/ui/Toast.tsx').then(({ showToast }) => {
+      showToast.error('Session Expired', 'Please log in again to continue.')
+    }).catch(() => {
+      // Ignore toast rendering failures in non-browser/test environments.
     })
-    showToast.error('Session Expired', 'Please log in again to continue.')
+  }
+  if (typeof window !== 'undefined') {
     window.location.href = '/login'
   }
-  return response
+}
+
+async function ensureFreshSession(): Promise<boolean> {
+  if (!refreshPromise) {
+    refreshPromise = useAuthStore
+      .getState()
+      .refreshSession()
+      .finally(() => {
+        // Keep the promise alive briefly so concurrent callers still
+        // deduplicate against the same refresh instead of starting a new one.
+        const settled = refreshPromise
+        setTimeout(() => {
+          if (refreshPromise === settled) {
+            refreshPromise = null
+          }
+        }, 100)
+      })
+  }
+  return refreshPromise
+}
+
+async function replayOriginalRequest(
+  metadata: RequestMetadata,
+  token: string
+): Promise<Response | null> {
+  const retryInit: RequestInit = {
+    ...metadata.init,
+    headers: cloneHeadersWithAuthorization(metadata.init.headers, token),
+  }
+  const retryResponse = await fetch(metadata.url, retryInit)
+  responseMetadataStore.map.set(retryResponse, {
+    url: metadata.url,
+    init: retryInit,
+    retried: true,
+  })
+  return retryResponse
+}
+
+api.addResponseInterceptor(async (response) => {
+  if (!shouldHandleUnauthorizedResponse(response)) {
+    return response
+  }
+
+  const metadata = responseMetadataStore.map.get(response)
+  if (metadata?.retried) {
+    handleExpiredSession()
+    return response
+  }
+
+  const refreshed = await ensureFreshSession()
+  if (!refreshed) {
+    handleExpiredSession()
+    return response
+  }
+
+  const newToken = getStoredAuthToken()
+  if (!newToken || !metadata) {
+    handleExpiredSession()
+    return response
+  }
+
+  const replayed = await replayOriginalRequest(metadata, newToken)
+  if (!replayed) {
+    handleExpiredSession()
+    return response
+  }
+
+  return replayed
 })
+
+export function resetApiStateForTests(): void {
+  responseMetadataStore.map = new WeakMap<Response, RequestMetadata>()
+  refreshPromise = null
+}
 
 export { ApiClientError }

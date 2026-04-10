@@ -1,4 +1,4 @@
-import { API_BASE, api, withAuthHeaders } from './api'
+import { api } from './api'
 
 export type ExportFormat = 'mp4' | 'webm' | 'prores'
 export type ExportQuality = '1080p' | '2k' | '4k'
@@ -89,18 +89,19 @@ export const exportService = {
   },
 
   async downloadExport(exportId: string): Promise<DownloadResponse> {
-    const response = await fetch(`${API_BASE}/exports/${exportId}/download`, {
-      headers: {
-        ...withAuthHeaders(),
-      },
+    const response = await api.fetchResponse(`/exports/${exportId}/download`, {
+      method: 'GET',
     })
 
     if (!response.ok) {
       throw new Error(`Download failed: HTTP ${response.status}`)
     }
     const blob = await response.blob()
+    const url = URL.createObjectURL(blob)
+    // Auto-revoke the object URL after 60 seconds to prevent memory leaks
+    setTimeout(() => URL.revokeObjectURL(url), 60_000)
     return {
-      download_url: URL.createObjectURL(blob),
+      download_url: url,
       expires_at: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
     }
   },
@@ -110,11 +111,8 @@ export const exportService = {
    * Returns a blob URL that can be used to download the file.
    */
   async exportProject(projectId: string): Promise<string> {
-    const response = await fetch(`${API_BASE}/projects/${projectId}/export-all`, {
+    const response = await api.fetchResponse(`/projects/${projectId}/export-all`, {
       method: 'POST',
-      headers: {
-        ...withAuthHeaders(),
-      },
     })
 
     if (!response.ok) {
@@ -122,6 +120,9 @@ export const exportService = {
     }
 
     const blob = await response.blob()
-    return URL.createObjectURL(blob)
+    const url = URL.createObjectURL(blob)
+    // Auto-revoke the object URL after 60 seconds to prevent memory leaks
+    setTimeout(() => URL.revokeObjectURL(url), 60_000)
+    return url
   },
 }

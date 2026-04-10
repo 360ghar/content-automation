@@ -3,7 +3,8 @@ from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from urllib.parse import urlparse
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import FileResponse, Response, StreamingResponse
@@ -26,6 +27,7 @@ from app.db import (
 from app.models import GenerationStatus
 from app.pipeline.orchestrator import get_pipeline_orchestrator
 from app.services.project_export_service import get_export_service
+from app.utils.storage import resolve_storage_root
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -61,8 +63,11 @@ def _normalize_export_status(status_value: Any) -> GenerationStatus:
     try:
         return GenerationStatus(raw_status)
     except ValueError:
-        logger.warning("Unknown export status value received", extra={"status": raw_status})
-        return GenerationStatus.failed
+        logger.warning(
+            "Unknown export status value received, defaulting to pending",
+            extra={"status": raw_status},
+        )
+        return GenerationStatus.pending
 
 
 def _to_export_status_response(export_job: dict[str, Any]) -> ExportStatusResponse:
@@ -81,17 +86,27 @@ def _to_export_status_response(export_job: dict[str, Any]) -> ExportStatusRespon
 
 
 def _resolve_download_path(file_url: str) -> Path | None:
+    storage_base = Path(settings.STORAGE_PATH).resolve()
+
     if file_url.startswith("file://"):
-        file_path = Path(file_url.removeprefix("file://"))
+        file_path = Path(urlparse(file_url).path)
     elif file_url.startswith("/"):
         file_path = Path(file_url)
     elif file_url.startswith("http://") or file_url.startswith("https://"):
         return None
     else:
-        file_path = Path(settings.STORAGE_PATH) / file_url
+        file_path = storage_base / file_url
 
-    if file_path.exists() and file_path.is_file():
-        return file_path
+    resolved = file_path.resolve()
+    if not resolved.is_relative_to(storage_base):
+        logger.warning(
+            "Path traversal attempt blocked",
+            extra={"file_url": file_url, "resolved": str(resolved)},
+        )
+        return None
+
+    if resolved.exists() and resolved.is_file():
+        return resolved
     return None
 
 
@@ -147,13 +162,12 @@ async def start_export(
     )
     await _check_project_access(project_id, current_user_id, project_repo)
 
-    export_data = await export_repo.create_export(
-        project_id=project_id,
-        format=request.format,
-        resolution=request.resolution,
-    )
-    export_id = UUID(str(export_data["id"]))
-
+    # Attempt to resolve the output URL from the pipeline context so that if
+    # the pipeline has already completed we can immediately mark the export as
+    # done.  If the pipeline context is unavailable we log a warning and
+    # continue — the export record is still created in a pending state so the
+    # caller can poll for progress rather than receiving an error.
+    output_url: str | None = None
     try:
         pipeline_context = await get_pipeline_orchestrator().get_context(project_id)
         output_url = (
@@ -161,7 +175,30 @@ async def start_export(
             or _context_output_url(pipeline_context, "color_graded_video")
             or _context_output_url(pipeline_context, "assembled_video")
         )
-        if output_url and hasattr(export_repo, "update"):
+    except Exception:
+        logger.warning(
+            "Failed to retrieve pipeline context for export; creating pending export",
+            extra={"project_id": str(project_id)},
+        )
+
+    if not output_url:
+        logger.warning(
+            "Export requested but no final video found in pipeline context",
+            extra={"project_id": str(project_id)},
+        )
+
+    export_data = await export_repo.create_export(
+        project_id=project_id,
+        format=request.format,
+        resolution=request.resolution,
+    )
+    export_id = UUID(str(export_data["id"]))
+
+    if output_url:
+        # Verify the file actually exists before marking the export complete.
+        # A stale or deleted file reference should not produce a "complete" export.
+        download_path = _resolve_download_path(output_url)
+        if download_path is not None:
             export_data = await export_repo.update(
                 export_id,
                 {
@@ -173,20 +210,38 @@ async def start_export(
                     "resolution": request.resolution,
                 },
             )
-    except Exception as e:
-        logger.exception(
-            "Failed to bind export job to existing output",
-            extra={"project_id": str(project_id), "export_id": str(export_id)},
-        )
-        if hasattr(export_repo, "update"):
+        else:
+            logger.warning(
+                "Pipeline context references a missing output file; "
+                "leaving export pending for re-generation",
+                extra={"project_id": str(project_id), "output_url": output_url},
+            )
+            # Resolve the relative storage path for the pending export
+            storage_root = resolve_storage_root()
+            if output_url.startswith("file://"):
+                file_path = Path(urlparse(output_url).path)
+            elif output_url.startswith("/"):
+                file_path = Path(output_url)
+            else:
+                file_path = storage_root / output_url
+            resolved = file_path.resolve()
+            try:
+                relative_path = str(resolved.relative_to(storage_root))
+            except ValueError:
+                relative_path = str(resolved)
             export_data = await export_repo.update(
                 export_id,
                 {
-                    "status": GenerationStatus.failed.value,
+                    "status": GenerationStatus.pending.value,
                     "progress": 0.0,
-                    "error_message": str(e),
+                    "output_url": relative_path,
+                    "error_message": "Referenced output file not found on disk; "
+                    "export pending for re-generation",
+                    "format": request.format,
+                    "resolution": request.resolution,
                 },
             )
+
     logger.info(
         "Export job created",
         extra={"export_id": str(export_data.get("id")), "project_id": str(project_id)},
@@ -354,7 +409,7 @@ async def export_all_project_assets(
     # Create the export
     export_service = get_export_service()
     try:
-        zip_buffer = await export_service.export_project(
+        zip_path = await export_service.export_project(
             project=project,
             assets=assets,
             shots=shots,
@@ -379,23 +434,30 @@ async def export_all_project_assets(
     sanitized_name = "".join(c if c.isalnum() or c in ("_", "-") else "_" for c in project_name)
     sanitized_name = sanitized_name.lower()[:50]
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    filename = f"{sanitized_name}_{timestamp}.zip"
+    short_suffix = uuid4().hex[:8]
+    filename = f"{sanitized_name}_{project_id}_{timestamp}_{short_suffix}.zip"
 
     logger.info(
         "Project export created",
         extra={"project_id": str(project_id), "export_filename": filename},
     )
 
-    def _iter_zip_chunks(chunk_size: int = 1024 * 1024) -> Iterator[bytes]:
-        zip_buffer.seek(0)
-        while True:
-            chunk = zip_buffer.read(chunk_size)
-            if not chunk:
-                break
-            yield chunk
+    def _iter_file_chunks(path: str, chunk_size: int = 1024 * 1024) -> Iterator[bytes]:
+        with open(path, "rb") as f:
+            while True:
+                chunk = f.read(chunk_size)
+                if not chunk:
+                    break
+                yield chunk
+        # Clean up the temp file after streaming
+        try:
+            import os
+            os.remove(path)
+        except OSError:
+            pass
 
     return StreamingResponse(
-        _iter_zip_chunks(),
+        _iter_file_chunks(zip_path),
         media_type="application/zip",
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
@@ -411,12 +473,7 @@ async def _fetch_related_entities(
     """Fetch related entities from a table by project_id."""
     try:
         client = project_repo.admin_client
-        response = (
-            client.table(table_name)
-            .select("*")
-            .eq("project_id", str(project_id))
-            .execute()
-        )
+        response = client.table(table_name).select("*").eq("project_id", str(project_id)).execute()
         return response.data or []
     except Exception as e:
         logger.warning(

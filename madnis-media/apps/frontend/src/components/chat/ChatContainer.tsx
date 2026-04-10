@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState, useCallback } from 'react'
+import React, { useRef, useEffect, useLayoutEffect, useState, useCallback } from 'react'
 import { cn } from '../../lib/utils'
 import { ChatMessage } from './ChatMessage'
 import { TypingIndicator } from './TypingIndicator'
@@ -40,6 +40,8 @@ const ChatContainer: React.FC<ChatContainerProps> = ({
   const bottomRef = useRef<HTMLDivElement>(null)
   const [shouldAutoScroll, setShouldAutoScroll] = useState(true)
   const [isLoadingMore, setIsLoadingMore] = useState(false)
+  const scrollHeightBeforeRenderRef = useRef<number | null>(null)
+  const isRestoringScrollRef = useRef(false)
 
   const scrollToBottom = useCallback(() => {
     if (bottomRef.current && shouldAutoScroll) {
@@ -51,6 +53,19 @@ const ChatContainer: React.FC<ChatContainerProps> = ({
     scrollToBottom()
   }, [messages, scrollToBottom])
 
+  // After React re-renders (before paint), restore scroll position if we were loading more.
+  // useLayoutEffect runs synchronously after DOM mutations, preventing visible scroll jumps
+  // that would occur with useEffect (which runs after the browser has painted).
+  useLayoutEffect(() => {
+    if (isRestoringScrollRef.current && containerRef.current && scrollHeightBeforeRenderRef.current !== null) {
+      const newScrollHeight = containerRef.current.scrollHeight
+      containerRef.current.scrollTop = newScrollHeight - scrollHeightBeforeRenderRef.current
+      scrollHeightBeforeRenderRef.current = null
+      isRestoringScrollRef.current = false
+      setIsLoadingMore(false)
+    }
+  }, [isLoadingMore])
+
   const handleScroll = useCallback(() => {
     if (!containerRef.current) return
 
@@ -60,14 +75,9 @@ const ChatContainer: React.FC<ChatContainerProps> = ({
 
     if (scrollTop === 0 && hasMore && onLoadMore && !isLoadingMore) {
       setIsLoadingMore(true)
-      const previousHeight = scrollHeight
+      scrollHeightBeforeRenderRef.current = scrollHeight
+      isRestoringScrollRef.current = true
       onLoadMore()
-      setTimeout(() => {
-        if (containerRef.current) {
-          containerRef.current.scrollTop = containerRef.current.scrollHeight - previousHeight
-        }
-        setIsLoadingMore(false)
-      }, 100)
     }
   }, [hasMore, onLoadMore, isLoadingMore])
 

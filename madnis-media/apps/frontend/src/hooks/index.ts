@@ -1,4 +1,5 @@
 export { useAuth } from './useAuth'
+export { useClipboard } from './useClipboard'
 export { useTheme } from './useTheme'
 export { useSystemTheme } from './useSystemTheme'
 export { useWebSocket } from './useWebSocket'

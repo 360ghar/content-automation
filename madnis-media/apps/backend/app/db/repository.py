@@ -1,18 +1,72 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from abc import ABC, abstractmethod
 from datetime import UTC, datetime
-from typing import Any, Generic, TypeVar
+from typing import Any, Callable, Generic, TypeVar
 from uuid import UUID, uuid4
 
-from fastapi import HTTPException, status
-
+from app.core.exceptions import (
+    AssetNotFoundError,
+    NotFoundError,
+    ProjectNotFoundError,
+    RepositoryError,
+    ShotNotFoundError,
+)
+from app.db.row_mappers import map_asset_row, map_project_row, map_shot_row
 from app.db.supabase import SupabaseClient, get_supabase
 from app.utils.logger import should_emit_repository_log
+from app.utils.request_context import get_request_context
 
 ModelType = TypeVar("ModelType")
 logger = logging.getLogger(__name__)
+
+# Cap the number of concurrent synchronous Supabase calls dispatched to the
+# thread pool so that a burst of requests cannot exhaust the default
+# ThreadPoolExecutor (typically limited to a few dozen workers).
+_DB_SEMAPHORE = asyncio.Semaphore(20)
+
+# ---------------------------------------------------------------------------
+# Dependency injection registry (replaces dynamic sys.modules["app.main"] lookup)
+#
+# Instead of importing the FastAPI app instance from sys.modules at runtime,
+# each repository factory function is registered here.  During tests (or any
+# other context that needs to swap implementations), call
+# ``register_repository_override(factory_fn, replacement_fn)``.  The FastAPI
+# app's ``dependency_overrides`` dict still drives the process, but it now
+# populates this module-level registry explicitly (see app.main startup or
+# conftest.py) instead of being introspected via a fragile module import.
+# ---------------------------------------------------------------------------
+
+_REGISTRY_OVERRIDES: dict[Callable[[], Any], Callable[[], Any]] = {}
+
+
+def register_repository_override(
+    factory: Callable[[], Any],
+    override: Callable[[], Any],
+) -> None:
+    """Register an override for a repository factory function.
+
+    This is the preferred entry-point for test fixtures and the FastAPI app
+    to wire up dependency overrides without reaching into sys.modules.
+    """
+    _REGISTRY_OVERRIDES[factory] = override
+
+
+def clear_repository_overrides() -> None:
+    """Remove all registered overrides (useful between test runs)."""
+    _REGISTRY_OVERRIDES.clear()
+
+
+def _build_from_override(
+    factory: Callable[[], Any],
+    default_factory: Callable[[], Any],
+) -> Any:
+    override = _REGISTRY_OVERRIDES.get(factory)
+    if override is not None:
+        return override()
+    return default_factory()
 
 
 class BaseRepository(ABC, Generic[ModelType]):
@@ -28,14 +82,42 @@ class BaseRepository(ABC, Generic[ModelType]):
     def admin_client(self):
         return self._supabase.admin_client
 
-    def _table(self, use_admin: bool = True):
-        """Get table client. Defaults to admin client to bypass RLS for backend operations.
+    def _table(self, use_admin: bool = False):
+        """Get table client, preferring request-scoped RLS over admin bypass.
 
-        Security: The backend enforces authorization at the API route level via
-        ensure_project_access() and similar functions. RLS is bypassed for efficiency.
+        In background / pipeline tasks where no request context is available,
+        the admin client is used so that operations do not fail due to an
+        expired or missing user access token.
         """
-        client = self.admin_client if use_admin else self.client
+        request_context = get_request_context()
+        has_request_context = bool(request_context.get("request_id"))
+
+        if use_admin or request_context.get("use_admin") is True:
+            client = self.admin_client
+        else:
+            access_token = request_context.get("access_token")
+            if isinstance(access_token, str) and access_token:
+                try:
+                    client = self._supabase.create_user_scoped_client(access_token)
+                except Exception:
+                    logger.warning(
+                        "Failed to build request-scoped Supabase client; "
+                        "falling back to admin for background task",
+                        extra={"table": self._table_name},
+                    )
+                    client = self.admin_client
+            else:
+                # No access token available (either inside a request handler
+                # without a token, or in a background task with no context).
+                # Default to the anon client so that RLS policies apply.
+                # Callers that need to bypass RLS must explicitly pass
+                # use_admin=True.
+                client = self.client
         return client.table(self._table_name)
+
+    async def _execute(self, query: Any) -> Any:
+        async with _DB_SEMAPHORE:
+            return await asyncio.to_thread(query.execute)
 
     def _log_debug(self, message: str, **extra: Any) -> None:
         if should_emit_repository_log(logging.DEBUG):
@@ -51,10 +133,31 @@ class BaseRepository(ABC, Generic[ModelType]):
             extra={"table": self._table_name, "operation": operation, "error": str(error), **extra},
         )
 
+    def _repository_error(
+        self,
+        operation: str,
+        *,
+        message: str = "Persistent storage operation failed",
+        **details: Any,
+    ) -> RepositoryError:
+        return RepositoryError(
+            message=message,
+            operation=operation,
+            table=self._table_name,
+            details=details or None,
+        )
+
+    def _record_not_found_error(self, record_id: str) -> NotFoundError:
+        return NotFoundError(
+            message="Record not found",
+            resource_type=self._table_name,
+            resource_id=record_id,
+        )
+
     async def get_by_id(self, id: UUID) -> ModelType | None:
         self._log_debug("Fetching record by id", record_id=str(id))
         try:
-            response = self._table().select("*").eq("id", str(id)).execute()
+            response = await self._execute(self._table().select("*").eq("id", str(id)))
             if response.data:
                 self._log_debug("Record found", record_id=str(id))
                 return self._parse_record(response.data[0])
@@ -62,10 +165,7 @@ class BaseRepository(ABC, Generic[ModelType]):
             return None
         except Exception as e:
             self._log_exception("get_by_id", e, record_id=str(id))
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error("get_by_id", record_id=str(id)) from e
 
     async def get(self, id: UUID) -> ModelType | None:
         return await self.get_by_id(id)
@@ -75,74 +175,70 @@ class BaseRepository(ABC, Generic[ModelType]):
     ) -> list[ModelType]:
         self._log_debug("Fetching all records", limit=limit, offset=offset, order_by=order_by)
         try:
-            response = (
+            response = await self._execute(
                 self._table()
                 .select("*")
                 .order(order_by, desc=True)
                 .range(offset, offset + limit - 1)
-                .execute()
             )
             parsed = [self._parse_record(row) for row in response.data]
             self._log_debug("Fetched records", count=len(parsed), limit=limit, offset=offset)
             return parsed
         except Exception as e:
             self._log_exception("get_all", e, limit=limit, offset=offset, order_by=order_by)
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "get_all",
+                limit=limit,
+                offset=offset,
+                order_by=order_by,
+            ) from e
 
     async def create(self, data: dict[str, Any]) -> ModelType:
         self._log_info("Creating record", keys=sorted(data.keys()))
         try:
-            response = self._table().insert(data).execute()
+            response = await self._execute(self._table().insert(data))
             if response.data:
                 self._log_info("Record created", record_id=str(response.data[0].get("id")))
                 return self._parse_record(response.data[0])
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to create record",
+            raise self._repository_error(
+                "create",
+                message="Failed to create record",
+                keys=sorted(data.keys()),
             )
+        except RepositoryError:
+            raise
         except Exception as e:
             self._log_exception("create", e, keys=sorted(data.keys()))
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error("create", keys=sorted(data.keys())) from e
 
     async def update(self, id: UUID, data: dict[str, Any]) -> ModelType:
         self._log_info("Updating record", record_id=str(id), keys=sorted(data.keys()))
         try:
-            response = self._table().update(data).eq("id", str(id)).execute()
+            response = await self._execute(self._table().update(data).eq("id", str(id)))
             if response.data:
                 self._log_info("Record updated", record_id=str(id))
                 return self._parse_record(response.data[0])
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Record with id {id} not found",
-            )
-        except HTTPException:
+            raise self._record_not_found_error(str(id))
+        except NotFoundError:
             raise
         except Exception as e:
             self._log_exception("update", e, record_id=str(id), keys=sorted(data.keys()))
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "update",
+                record_id=str(id),
+                keys=sorted(data.keys()),
+            ) from e
 
     async def delete(self, id: UUID) -> bool:
         self._log_info("Deleting record", record_id=str(id))
         try:
-            response = self._table().delete().eq("id", str(id)).execute()
+            response = await self._execute(self._table().delete().eq("id", str(id)))
             deleted = len(response.data) > 0
             self._log_info("Delete operation completed", record_id=str(id), deleted=deleted)
             return deleted
         except Exception as e:
             self._log_exception("delete", e, record_id=str(id))
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error("delete", record_id=str(id)) from e
 
     async def count(self, filters: dict[str, Any] | None = None) -> int:
         self._log_debug("Counting records", filter_keys=sorted((filters or {}).keys()))
@@ -151,16 +247,16 @@ class BaseRepository(ABC, Generic[ModelType]):
             if filters:
                 for key, value in filters.items():
                     query = query.eq(key, value)
-            response = query.execute()
+            response = await self._execute(query)
             count = response.count or 0
             self._log_debug("Counted records", count=count)
             return count
         except Exception as e:
             self._log_exception("count", e, filter_keys=sorted((filters or {}).keys()))
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "count",
+                filter_keys=sorted((filters or {}).keys()),
+            ) from e
 
     @abstractmethod
     def _parse_record(self, record: dict[str, Any]) -> ModelType:
@@ -190,21 +286,21 @@ class UserRepository(BaseRepository[dict[str, Any]]):
     ) -> dict[str, Any] | None:
         self._log_debug("Fetching user by email", email=email, use_admin=use_admin)
         try:
-            response = (
+            response = await self._execute(
                 self._table_for_context(use_admin=use_admin, user_token=user_token)
                 .select("*")
                 .eq("email", email)
-                .execute()
             )
             if response.data:
                 return response.data[0]
             return None
         except Exception as e:
             self._log_exception("get_by_email", e, email=email, use_admin=use_admin)
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "get_by_email",
+                email=email,
+                use_admin=use_admin,
+            ) from e
 
     async def get_profile(
         self,
@@ -214,21 +310,21 @@ class UserRepository(BaseRepository[dict[str, Any]]):
     ) -> dict[str, Any] | None:
         self._log_debug("Fetching user profile", user_id=str(user_id), use_admin=use_admin)
         try:
-            response = (
+            response = await self._execute(
                 self._table_for_context(use_admin=use_admin, user_token=user_token)
                 .select("*")
                 .eq("id", str(user_id))
-                .execute()
             )
             if response.data:
                 return response.data[0]
             return None
         except Exception as e:
             self._log_exception("get_profile", e, user_id=str(user_id), use_admin=use_admin)
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "get_profile",
+                user_id=str(user_id),
+                use_admin=use_admin,
+            ) from e
 
     async def update_profile(self, user_id: UUID, data: dict[str, Any]) -> dict[str, Any]:
         self._log_info("Updating user profile", user_id=str(user_id), keys=sorted(data.keys()))
@@ -246,26 +342,29 @@ class UserRepository(BaseRepository[dict[str, Any]]):
         try:
             data["id"] = str(user_id)
             data["updated_at"] = datetime.now(UTC).isoformat()
-            response = (
+            response = await self._execute(
                 self._table_for_context(
                     use_admin=use_admin,
                     user_token=user_token,
-                )
-                .upsert(data)
-                .execute()
+                ).upsert(data)
             )
             if response.data:
                 return response.data[0]
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to upsert profile",
+            raise self._repository_error(
+                "upsert_profile",
+                message="Failed to upsert profile",
+                user_id=str(user_id),
+                use_admin=use_admin,
             )
+        except RepositoryError:
+            raise
         except Exception as e:
             self._log_exception("upsert_profile", e, user_id=str(user_id), use_admin=use_admin)
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "upsert_profile",
+                user_id=str(user_id),
+                use_admin=use_admin,
+            ) from e
 
 
 class ProjectRepository(BaseRepository[dict[str, Any]]):
@@ -273,10 +372,7 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
         super().__init__(supabase, "projects")
 
     def _parse_record(self, record: dict[str, Any]) -> dict[str, Any]:
-        parsed = record.copy()
-        parsed["owner_id"] = record.get("owner_id") or record.get("user_id")
-        parsed["name"] = record.get("name") or record.get("title")
-        return parsed
+        return map_project_row(record)
 
     async def get_by_user(
         self,
@@ -298,15 +394,18 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
             query = (
                 self._table()
                 .select("*")
-                .or_(f"user_id.eq.{user_id},owner_id.eq.{user_id}")
+                .eq("user_id", str(user_id))
                 .order("updated_at", desc=True)
                 .range(offset, offset + limit - 1)
             )
             if status_filter:
                 query = query.eq("status", status_filter)
             if search:
-                query = query.ilike("name", f"%{search}%")
-            response = query.execute()
+                escaped_search = (
+                    search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                )
+                query = query.ilike("title", f"%{escaped_search}%")
+            response = await self._execute(query)
             return [self._parse_record(row) for row in response.data]
         except Exception as e:
             self._log_exception(
@@ -318,10 +417,14 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
                 limit=limit,
                 offset=offset,
             )
-            raise HTTPException(
-                status_code=500,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "get_by_user",
+                user_id=str(user_id),
+                status_filter=status_filter,
+                search=search,
+                limit=limit,
+                offset=offset,
+            ) from e
 
     async def count_by_user(
         self,
@@ -336,16 +439,15 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
             search=search,
         )
         try:
-            query = (
-                self._table()
-                .select("id", count="exact")
-                .or_(f"user_id.eq.{user_id},owner_id.eq.{user_id}")
-            )
+            query = self._table().select("id", count="exact").eq("user_id", str(user_id))
             if status_filter:
                 query = query.eq("status", status_filter)
             if search:
-                query = query.ilike("name", f"%{search}%")
-            response = query.execute()
+                escaped_search = (
+                    search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                )
+                query = query.ilike("title", f"%{escaped_search}%")
+            response = await self._execute(query)
             return response.count or 0
         except Exception as e:
             self._log_exception(
@@ -355,10 +457,12 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
                 status_filter=status_filter,
                 search=search,
             )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "count_by_user",
+                user_id=str(user_id),
+                status_filter=status_filter,
+                search=search,
+            ) from e
 
     async def create_project(
         self,
@@ -371,9 +475,7 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
         self._log_info("Creating project", user_id=str(user_id), project_name=name)
         payload: dict[str, Any] = {
             "user_id": str(user_id),
-            "owner_id": str(user_id),
             "title": name,
-            "name": name,
             "status": "draft",
         }
         if metadata is not None:
@@ -382,17 +484,7 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
             payload["description"] = description
         if user_preferences is not None:
             payload["user_preferences"] = user_preferences
-        try:
-            return await self.create(payload)
-        except HTTPException as exc:
-            detail = str(exc.detail).lower()
-            if "owner_id" in detail or "column name" in detail or 'column "name"' in detail:
-                self._log_info("Retrying project create with legacy payload", user_id=str(user_id))
-                legacy_payload = payload.copy()
-                legacy_payload.pop("owner_id", None)
-                legacy_payload.pop("name", None)
-                return await self.create(legacy_payload)
-            raise
+        return await self.create(payload)
 
     async def update_project(
         self,
@@ -401,11 +493,11 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
         description: str | None = None,
         status_value: str | None = None,
         metadata: dict[str, Any] | None = None,
+        user_preferences: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         self._log_info("Updating project", project_id=str(project_id))
         payload: dict[str, Any] = {}
         if name is not None:
-            payload["name"] = name
             payload["title"] = name
         if status_value is not None:
             payload["status"] = status_value
@@ -413,56 +505,78 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
             payload["description"] = description
         if metadata is not None:
             payload["master_script"] = metadata
+        if user_preferences is not None:
+            payload["user_preferences"] = user_preferences
 
         if not payload:
             self._log_debug("No update payload provided for project", project_id=str(project_id))
             project = await self.get_by_id(project_id)
             if project is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Project not found",
-                )
+                raise ProjectNotFoundError(str(project_id))
             return project
 
-        try:
-            return await self.update(project_id, payload)
-        except HTTPException as exc:
-            detail = str(exc.detail).lower()
-            if "column name" in detail or 'column "name"' in detail:
-                self._log_info(
-                    "Retrying project update with legacy payload", project_id=str(project_id)
-                )
-                legacy_payload = payload.copy()
-                legacy_payload.pop("name", None)
-                return await self.update(project_id, legacy_payload)
-            raise
+        return await self.update(project_id, payload)
 
     async def get_with_details(self, project_id: UUID) -> dict[str, Any] | None:
+        """Fetch a project and its related entities using separate queries.
+
+        The previous implementation issued a single PostgREST query with
+        embedded relations (``assets(*), shots(*), activity_log(*),
+        conversation_messages(*)``).  PostgREST expands each relation as a
+        sub-select and then merges the results, but in practice Supabase
+        returns each embedded collection as an array column rather than a
+        true SQL Cartesian product.  The concern is that the server still
+        has to materialize *all* rows across all tables before filtering,
+        which is expensive when a project has many shots and assets.
+
+        This refactored version issues five targeted queries and merges the
+        results in Python, keeping each query focused and predictable.
+        """
         self._log_debug("Fetching project with details", project_id=str(project_id))
         try:
-            try:
-                project_response = (
-                    self._table()
-                    .select("*, assets(*), shots(*), activity_log(*), conversation_messages(*)")
-                    .eq("id", str(project_id))
-                    .execute()
-                )
-            except Exception:
-                project_response = (
-                    self._table()
-                    .select("*, assets(*), shots(*), activity_log(*), chat_messages(*)")
-                    .eq("id", str(project_id))
-                    .execute()
-                )
+            project_response = await self._execute(
+                self._table().select("*").eq("id", str(project_id))
+            )
             if not project_response.data:
                 return None
-            return self._parse_record(project_response.data[0])
+
+            project = self._parse_record(project_response.data[0])
+            pid = str(project_id)
+
+            # Fetch related collections in parallel to reduce total latency.
+            assets_resp, shots_resp, activity_resp, messages_resp = await asyncio.gather(
+                self._execute(
+                    self.admin_client.table("assets").select("*").eq("project_id", pid)
+                ),
+                self._execute(
+                    self.admin_client.table("shots")
+                    .select("*")
+                    .eq("project_id", pid)
+                    .order("order_index", desc=False)
+                ),
+                self._execute(
+                    self.admin_client.table("activity_log")
+                    .select("*")
+                    .eq("project_id", pid)
+                    .order("created_at", desc=True)
+                    .limit(100)
+                ),
+                self._execute(
+                    self.admin_client.table("conversation_messages")
+                    .select("*")
+                    .eq("project_id", pid)
+                    .order("created_at", desc=False)
+                ),
+            )
+
+            project["assets"] = assets_resp.data or []
+            project["shots"] = shots_resp.data or []
+            project["activity_log"] = activity_resp.data or []
+            project["conversation_messages"] = messages_resp.data or []
+            return project
         except Exception as e:
             self._log_exception("get_with_details", e, project_id=str(project_id))
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error("get_with_details", project_id=str(project_id)) from e
 
     async def update_status(self, project_id: UUID, status: str) -> dict[str, Any]:
         self._log_info("Updating project status", project_id=str(project_id), status=status)
@@ -489,23 +603,22 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
     async def get_stats(self, user_id: UUID) -> dict[str, Any]:
         self._log_debug("Fetching project stats", user_id=str(user_id))
         try:
-            projects = await self.get_by_user(user_id)
-            total_projects = len(projects)
+            response = await self._execute(
+                self._table().select("status", count="exact").eq("user_id", str(user_id))
+            )
+            total = response.count or 0
             by_status: dict[str, int] = {}
-            for project in projects:
-                s = project.get("status", "unknown")
-                by_status[s] = by_status.get(s, 0) + 1
+            for row in response.data or []:
+                status_value = row.get("status")
+                if status_value:
+                    by_status[status_value] = by_status.get(status_value, 0) + 1
             return {
-                "total_projects": total_projects,
+                "total_projects": total,
                 "by_status": by_status,
-                "projects": projects,
             }
         except Exception as e:
             self._log_exception("get_stats", e, user_id=str(user_id))
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error("get_stats", user_id=str(user_id)) from e
 
 
 class ChatRepository(BaseRepository[dict[str, Any]]):
@@ -516,34 +629,45 @@ class ChatRepository(BaseRepository[dict[str, Any]]):
         return self._table()
 
     def _legacy_chat_table(self):
+        # LEGACY FALLBACK: Some early deployments used a `chat_messages` table
+        # before migration 001_core_schema.sql introduced `conversation_messages`.
+        # The fallback is kept so that instances that were not cleanly re-migrated
+        # from scratch continue to work.  Once all deployments have been confirmed
+        # to use `conversation_messages` exclusively, this method and every call
+        # to `_select_with_fallback` / `_insert_with_fallback` /
+        # `_delete_with_fallback` should be removed along with the legacy table.
         try:
             return self.admin_client.table("chat_messages")
         except RuntimeError:
             return self.client.table("chat_messages")
 
-    def _select_with_fallback(self, query_factory):
+    async def _select_with_fallback(self, query_factory):
         try:
-            return query_factory(self._conversation_table()).execute()
+            return await self._execute(query_factory(self._conversation_table()))
         except Exception:
             self._log_debug("Falling back to legacy chat table for select")
-            return query_factory(self._legacy_chat_table()).execute()
+            return await self._execute(query_factory(self._legacy_chat_table()))
 
-    def _insert_with_fallback(self, data: dict[str, Any]):
+    async def _insert_with_fallback(self, data: dict[str, Any]):
         try:
-            return self._conversation_table().insert(data).execute()
+            return await self._execute(self._conversation_table().insert(data))
         except Exception:
             self._log_debug("Falling back to legacy chat table for insert")
-            return self._legacy_chat_table().insert(data).execute()
+            return await self._execute(self._legacy_chat_table().insert(data))
 
-    def _delete_with_fallback(self, project_id: UUID):
+    async def _delete_with_fallback(self, project_id: UUID):
         try:
-            self._conversation_table().delete().eq("project_id", str(project_id)).execute()
+            await self._execute(
+                self._conversation_table().delete().eq("project_id", str(project_id))
+            )
             return
         except Exception:
             self._log_debug(
                 "Falling back to legacy chat table for delete", project_id=str(project_id)
             )
-            self._legacy_chat_table().delete().eq("project_id", str(project_id)).execute()
+            await self._execute(
+                self._legacy_chat_table().delete().eq("project_id", str(project_id))
+            )
 
     def _parse_record(self, record: dict[str, Any]) -> dict[str, Any]:
         parsed = record.copy()
@@ -558,7 +682,7 @@ class ChatRepository(BaseRepository[dict[str, Any]]):
             "Fetching chat messages", project_id=str(project_id), limit=limit, offset=offset
         )
         try:
-            response = self._select_with_fallback(
+            response = await self._select_with_fallback(
                 lambda table: (
                     table.select("*")
                     .eq("project_id", str(project_id))
@@ -571,24 +695,23 @@ class ChatRepository(BaseRepository[dict[str, Any]]):
             self._log_exception(
                 "get_messages", e, project_id=str(project_id), limit=limit, offset=offset
             )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "get_messages",
+                project_id=str(project_id),
+                limit=limit,
+                offset=offset,
+            ) from e
 
     async def count_by_project(self, project_id: UUID) -> int:
         self._log_debug("Counting chat messages", project_id=str(project_id))
         try:
-            response = self._select_with_fallback(
+            response = await self._select_with_fallback(
                 lambda table: table.select("id", count="exact").eq("project_id", str(project_id))
             )
             return response.count or 0
         except Exception as e:
             self._log_exception("count_by_project", e, project_id=str(project_id))
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error("count_by_project", project_id=str(project_id)) from e
 
     async def add_message(
         self,
@@ -606,37 +729,39 @@ class ChatRepository(BaseRepository[dict[str, Any]]):
             "metadata": metadata or {},
         }
         try:
-            response = self._insert_with_fallback(data)
+            response = await self._insert_with_fallback(data)
             if response.data:
                 return self._parse_record(response.data[0])
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to add message",
+            raise self._repository_error(
+                "add_message",
+                message="Failed to add message",
+                project_id=str(project_id),
+                role=role,
             )
+        except RepositoryError:
+            raise
         except Exception as e:
             self._log_exception("add_message", e, project_id=str(project_id), role=role)
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "add_message",
+                project_id=str(project_id),
+                role=role,
+            ) from e
 
     async def clear_messages(self, project_id: UUID) -> None:
         self._log_info("Clearing chat messages", project_id=str(project_id))
         try:
-            self._delete_with_fallback(project_id)
+            await self._delete_with_fallback(project_id)
         except Exception as e:
             self._log_exception("clear_messages", e, project_id=str(project_id))
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error("clear_messages", project_id=str(project_id)) from e
 
     async def get_conversation_context(
         self, project_id: UUID, limit: int = 10
     ) -> list[dict[str, Any]]:
         self._log_debug("Fetching conversation context", project_id=str(project_id), limit=limit)
         try:
-            response = self._select_with_fallback(
+            response = await self._select_with_fallback(
                 lambda table: (
                     table.select("*")
                     .eq("project_id", str(project_id))
@@ -649,10 +774,11 @@ class ChatRepository(BaseRepository[dict[str, Any]]):
             self._log_exception(
                 "get_conversation_context", e, project_id=str(project_id), limit=limit
             )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "get_conversation_context",
+                project_id=str(project_id),
+                limit=limit,
+            ) from e
 
 
 class AssetRepository(BaseRepository[dict[str, Any]]):
@@ -660,29 +786,7 @@ class AssetRepository(BaseRepository[dict[str, Any]]):
         super().__init__(supabase, "assets")
 
     def _parse_record(self, record: dict[str, Any]) -> dict[str, Any]:
-        metadata = record.get("metadata") or {}
-        status_value = metadata.get("status")
-        if not status_value:
-            status_value = "complete" if record.get("approved") else "pending"
-
-        return {
-            "id": record.get("id"),
-            "project_id": record.get("project_id"),
-            "asset_type": record.get("asset_type"),
-            "status": status_value,
-            "file_url": record.get("file_url") or record.get("file_path"),
-            "thumbnail_url": metadata.get("thumbnail_url"),
-            "generation_prompt": record.get("generation_prompt"),
-            "full_generation_prompt": record.get("full_generation_prompt"),
-            "quality_score": record.get("quality_score"),
-            "qc_history": record.get("qc_history") or [],
-            "metadata": metadata,
-            "shot_id": metadata.get("shot_id"),
-            "character_id": metadata.get("character_id"),
-            "location_id": metadata.get("location_id"),
-            "created_at": record.get("created_at"),
-            "updated_at": record.get("updated_at"),
-        }
+        return map_asset_row(record)
 
     async def get_by_project(
         self, project_id: UUID, asset_type: str | None = None
@@ -694,17 +798,67 @@ class AssetRepository(BaseRepository[dict[str, Any]]):
             query = self._table().select("*").eq("project_id", str(project_id))
             if asset_type:
                 query = query.eq("asset_type", asset_type)
-            response = query.execute()
+            response = await self._execute(query)
             rows = [self._parse_record(row) for row in response.data]
             return rows
         except Exception as e:
             self._log_exception(
                 "get_by_project", e, project_id=str(project_id), asset_type=asset_type
             )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
+            raise self._repository_error(
+                "get_by_project",
+                project_id=str(project_id),
+                asset_type=asset_type,
+            ) from e
+
+    async def get_project_stats(self, project_id: UUID) -> dict[str, Any]:
+        """Return aggregate asset stats without loading full records."""
+        self._log_debug("Fetching asset stats", project_id=str(project_id))
+        try:
+            response = await self._execute(
+                self._table()
+                .select("status")
+                .eq("project_id", str(project_id))
             )
+            total = len(response.data)
+            approved = sum(
+                1 for row in response.data if row.get("status") in {"approved", "complete", "completed"}
+            )
+            return {
+                "total_assets": total,
+                "approved_assets": approved,
+            }
+        except Exception as e:
+            self._log_exception("get_project_stats", e, project_id=str(project_id))
+            raise self._repository_error("get_project_stats", project_id=str(project_id)) from e
+
+    async def get_by_source_id(self, project_id: UUID, source_id: str) -> dict[str, Any] | None:
+        """Find an asset by its metadata source_id within a project."""
+        self._log_debug(
+            "Fetching asset by source_id",
+            project_id=str(project_id),
+            source_id=source_id,
+        )
+        try:
+            response = await self._execute(
+                self._table()
+                .select("*")
+                .eq("project_id", str(project_id))
+                .contains("metadata", {"source_id": source_id})
+                .limit(1)
+            )
+            if response.data:
+                return self._parse_record(response.data[0])
+            return None
+        except Exception as e:
+            self._log_exception(
+                "get_by_source_id", e, project_id=str(project_id), source_id=source_id
+            )
+            raise self._repository_error(
+                "get_by_source_id",
+                project_id=str(project_id),
+                source_id=source_id,
+            ) from e
 
     async def get_by_projects(
         self,
@@ -722,7 +876,7 @@ class AssetRepository(BaseRepository[dict[str, Any]]):
             query = self._table().select("*").in_("project_id", [str(pid) for pid in project_ids])
             if asset_type:
                 query = query.eq("asset_type", asset_type)
-            response = query.execute()
+            response = await self._execute(query)
             return [self._parse_record(row) for row in response.data]
         except Exception as e:
             self._log_exception(
@@ -731,10 +885,11 @@ class AssetRepository(BaseRepository[dict[str, Any]]):
                 project_count=len(project_ids),
                 asset_type=asset_type,
             )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "get_by_projects",
+                project_count=len(project_ids),
+                asset_type=asset_type,
+            ) from e
 
     async def create_asset(
         self,
@@ -767,7 +922,7 @@ class AssetRepository(BaseRepository[dict[str, Any]]):
         self._log_info("Approving asset", asset_id=str(asset_id))
         existing = await self.get_by_id(asset_id)
         if existing is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found")
+            raise AssetNotFoundError(str(asset_id))
 
         metadata = existing.get("metadata") or {}
         metadata["status"] = "approved"
@@ -777,7 +932,7 @@ class AssetRepository(BaseRepository[dict[str, Any]]):
         self._log_info("Updating asset", asset_id=str(asset_id), keys=sorted(data.keys()))
         existing = await self.get_by_id(asset_id)
         if existing is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found")
+            raise AssetNotFoundError(str(asset_id))
 
         metadata = (existing.get("metadata") or {}).copy()
         payload: dict[str, Any] = {}
@@ -816,10 +971,10 @@ class AssetRepository(BaseRepository[dict[str, Any]]):
             return [a for a in assets if a.get("status") == "pending_approval"]
         except Exception as e:
             self._log_exception("get_pending_approvals", e, project_id=str(project_id))
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "get_pending_approvals",
+                project_id=str(project_id),
+            ) from e
 
     async def batch_update_status(
         self,
@@ -829,19 +984,23 @@ class AssetRepository(BaseRepository[dict[str, Any]]):
         self._log_info(
             "Batch updating asset status", asset_count=len(asset_ids), status=status_value
         )
+        sem = asyncio.Semaphore(10)
+
+        async def _update_one(asset_id: UUID) -> dict[str, Any]:
+            async with sem:
+                return await self.update_asset(asset_id, {"status": status_value})
+
         try:
-            updated: list[dict[str, Any]] = []
-            for asset_id in asset_ids:
-                updated.append(await self.update_asset(asset_id, {"status": status_value}))
-            return updated
+            return list(await asyncio.gather(*[_update_one(aid) for aid in asset_ids]))
         except Exception as e:
             self._log_exception(
                 "batch_update_status", e, asset_count=len(asset_ids), status=status_value
             )
-            raise HTTPException(
-                status_code=500,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "batch_update_status",
+                asset_count=len(asset_ids),
+                status=status_value,
+            ) from e
 
 
 class ShotRepository(BaseRepository[dict[str, Any]]):
@@ -849,66 +1008,44 @@ class ShotRepository(BaseRepository[dict[str, Any]]):
         super().__init__(supabase, "shots")
 
     def _parse_record(self, record: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "id": str(record.get("id")),
-            "project_id": record.get("project_id"),
-            "shot_id": record.get("shot_id"),
-            "shot_type": record.get("shot_type"),
-            "duration_seconds": record.get("duration_seconds"),
-            "camera_movement": record.get("camera_movement"),
-            "characters_present": record.get("characters_present") or [],
-            "location_id": record.get("location_id"),
-            "action_description": record.get("action_description"),
-            "status": record.get("status") or "pending",
-            "order_index": record.get("order_index") or 0,
-            # New prompt columns for export
-            "shot_prompt": record.get("shot_prompt"),
-            "frame_generation_prompt": record.get("frame_generation_prompt"),
-            "animation_prompt": record.get("animation_prompt"),
-            "start_frame_id": record.get("start_frame_id"),
-            "video_clip_id": record.get("video_clip_id"),
-            # File URLs from metadata
-            "file_url": (record.get("metadata") or {}).get("file_url"),
-            "thumbnail_url": (record.get("metadata") or {}).get("thumbnail_url"),
-            "shot": {
-                "shot_id": record.get("shot_id"),
-                "shot_type": record.get("shot_type"),
-                "duration_seconds": record.get("duration_seconds"),
-                "camera_movement": record.get("camera_movement"),
-                "characters_present": record.get("characters_present") or [],
-                "location_id": record.get("location_id"),
-                "props_present": record.get("props_present") or [],
-                "action_description": record.get("action_description"),
-                "dialogue": record.get("dialogue") or [],
-                "emotional_beat": record.get("emotional_beat"),
-                "generation_strategy": record.get("generation_strategy") or {},
-                "continuity_notes": record.get("continuity_notes") or [],
-                "transition_out": record.get("transition_out"),
-                "sfx_cues": record.get("sfx_cues") or [],
-                "status": record.get("status") or "pending",
-                "order_index": record.get("order_index") or 0,
-            },
-            "created_at": record.get("created_at"),
-            "updated_at": record.get("updated_at"),
-        }
+        return map_shot_row(record)
 
     async def get_by_project(self, project_id: UUID) -> list[dict[str, Any]]:
         self._log_debug("Fetching shots by project", project_id=str(project_id))
         try:
-            response = (
+            response = await self._execute(
                 self._table()
                 .select("*")
                 .eq("project_id", str(project_id))
                 .order("order_index", desc=False)
-                .execute()
             )
             return [self._parse_record(row) for row in response.data]
         except Exception as e:
             self._log_exception("get_by_project", e, project_id=str(project_id))
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
+            raise self._repository_error("get_by_project", project_id=str(project_id)) from e
+
+    async def get_project_stats(self, project_id: UUID) -> dict[str, Any]:
+        """Return aggregate shot stats without loading full records."""
+        self._log_debug("Fetching shot stats", project_id=str(project_id))
+        try:
+            response = await self._execute(
+                self._table()
+                .select("status,duration_seconds")
+                .eq("project_id", str(project_id))
             )
+            total = len(response.data)
+            completed = sum(
+                1 for row in response.data if row.get("status") in {"complete", "completed"}
+            )
+            duration = sum(float(row.get("duration_seconds") or 0) for row in response.data)
+            return {
+                "total_shots": total,
+                "completed_shots": completed,
+                "duration_seconds": duration,
+            }
+        except Exception as e:
+            self._log_exception("get_project_stats", e, project_id=str(project_id))
+            raise self._repository_error("get_project_stats", project_id=str(project_id)) from e
 
     async def update_status(self, shot_id: UUID, status: str) -> dict[str, Any]:
         self._log_info("Updating shot status", shot_id=str(shot_id), status=status)
@@ -917,27 +1054,26 @@ class ShotRepository(BaseRepository[dict[str, Any]]):
     async def get_by_shot_ref(self, shot_ref: str) -> dict[str, Any] | None:
         self._log_debug("Fetching shot by reference", shot_ref=shot_ref)
         try:
-            response = self._table().select("*").eq("id", shot_ref).limit(1).execute()
+            response = await self._execute(self._table().select("*").eq("id", shot_ref).limit(1))
             if response.data:
                 return self._parse_record(response.data[0])
 
-            response = self._table().select("*").eq("shot_id", shot_ref).limit(1).execute()
+            response = await self._execute(
+                self._table().select("*").eq("shot_id", shot_ref).limit(1)
+            )
             if response.data:
                 return self._parse_record(response.data[0])
 
             return None
         except Exception as e:
             self._log_exception("get_by_shot_ref", e, shot_ref=shot_ref)
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error("get_by_shot_ref", shot_ref=shot_ref) from e
 
     async def update_shot(self, shot_ref: str, data: dict[str, Any]) -> dict[str, Any]:
         self._log_info("Updating shot", shot_ref=shot_ref, keys=sorted(data.keys()))
         shot = await self.get_by_shot_ref(shot_ref)
         if shot is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shot not found")
+            raise ShotNotFoundError(shot_ref)
 
         shot_id = UUID(shot["id"])
         payload: dict[str, Any] = {}
@@ -1006,35 +1142,35 @@ class ShotRepository(BaseRepository[dict[str, Any]]):
                     "status": shot.get("status") or "pending",
                 }
                 records.append(record)
-            response = self._table().insert(records).execute()
+            response = await self._execute(self._table().insert(records))
             return [self._parse_record(row) for row in response.data]
         except Exception as e:
             self._log_exception(
                 "batch_create", e, project_id=str(project_id), shot_count=len(shots)
             )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "batch_create",
+                project_id=str(project_id),
+                shot_count=len(shots),
+            ) from e
 
     async def get_generation_queue(self, project_id: UUID) -> list[dict[str, Any]]:
         self._log_debug("Fetching shot generation queue", project_id=str(project_id))
         try:
-            response = (
+            response = await self._execute(
                 self._table()
                 .select("*")
                 .eq("project_id", str(project_id))
                 .eq("status", "pending")
                 .order("order_index", desc=False)
-                .execute()
             )
-            return response.data
+            return [self._parse_record(row) for row in response.data]
         except Exception as e:
             self._log_exception("get_generation_queue", e, project_id=str(project_id))
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "get_generation_queue",
+                project_id=str(project_id),
+            ) from e
 
 
 class ActivityLogRepository(BaseRepository[dict[str, Any]]):
@@ -1073,21 +1209,21 @@ class ActivityLogRepository(BaseRepository[dict[str, Any]]):
     async def get_recent(self, project_id: UUID, limit: int = 50) -> list[dict[str, Any]]:
         self._log_debug("Fetching recent activity logs", project_id=str(project_id), limit=limit)
         try:
-            response = (
+            response = await self._execute(
                 self._table()
                 .select("*")
                 .eq("project_id", str(project_id))
                 .order("created_at", desc=True)
                 .limit(limit)
-                .execute()
             )
             return response.data
         except Exception as e:
             self._log_exception("get_recent", e, project_id=str(project_id), limit=limit)
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "get_recent",
+                project_id=str(project_id),
+                limit=limit,
+            ) from e
 
 
 class ExportRepository(BaseRepository[dict[str, Any]]):
@@ -1125,21 +1261,21 @@ class ExportRepository(BaseRepository[dict[str, Any]]):
     ) -> list[dict[str, Any]]:
         self._log_debug("Fetching exports by project", project_id=str(project_id), limit=limit)
         try:
-            response = (
+            response = await self._execute(
                 self._table()
                 .select("*")
                 .eq("project_id", str(project_id))
                 .order("created_at", desc=True)
                 .limit(limit)
-                .execute()
             )
             return [self._parse_record(row) for row in response.data]
         except Exception as e:
             self._log_exception("get_by_project", e, project_id=str(project_id), limit=limit)
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "get_by_project",
+                project_id=str(project_id),
+                limit=limit,
+            ) from e
 
 
 class PipelinePromptRepository(BaseRepository[dict[str, Any]]):
@@ -1209,7 +1345,7 @@ class PipelinePromptRepository(BaseRepository[dict[str, Any]]):
                 query = query.eq("phase", phase)
             if prompt_type:
                 query = query.eq("prompt_type", prompt_type)
-            response = query.order("created_at", desc=False).execute()
+            response = await self._execute(query.order("created_at", desc=False))
             return [self._parse_record(row) for row in response.data]
         except Exception as e:
             self._log_exception(
@@ -1219,10 +1355,12 @@ class PipelinePromptRepository(BaseRepository[dict[str, Any]]):
                 phase=phase,
                 prompt_type=prompt_type,
             )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "get_by_project",
+                project_id=str(project_id),
+                phase=phase,
+                prompt_type=prompt_type,
+            ) from e
 
     async def get_by_entity(
         self,
@@ -1246,57 +1384,81 @@ class PipelinePromptRepository(BaseRepository[dict[str, Any]]):
             )
             if entity_type:
                 query = query.eq("entity_type", entity_type)
-            response = query.order("created_at", desc=False).execute()
+            response = await self._execute(query.order("created_at", desc=False))
             return [self._parse_record(row) for row in response.data]
         except Exception as e:
-            self._log_exception(
-                "get_by_entity", e, project_id=str(project_id), entity_id=entity_id
-            )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            self._log_exception("get_by_entity", e, project_id=str(project_id), entity_id=entity_id)
+            raise self._repository_error(
+                "get_by_entity",
+                project_id=str(project_id),
+                entity_id=entity_id,
+                entity_type=entity_type,
+            ) from e
 
     async def delete_by_project(self, project_id: UUID) -> None:
         """Delete all prompts for a project (used during cleanup)."""
         self._log_info("Deleting pipeline prompts", project_id=str(project_id))
         try:
-            self._table().delete().eq("project_id", str(project_id)).execute()
+            await self._execute(self._table().delete().eq("project_id", str(project_id)))
         except Exception as e:
             self._log_exception("delete_by_project", e, project_id=str(project_id))
             # Don't raise - this is cleanup
 
 
 def get_pipeline_prompt_repository() -> PipelinePromptRepository:
-    return PipelinePromptRepository(get_supabase())
+    return _build_from_override(
+        get_pipeline_prompt_repository,
+        lambda: PipelinePromptRepository(get_supabase()),
+    )
 
 
 def get_user_repository() -> UserRepository:
-    return UserRepository(get_supabase())
+    return _build_from_override(
+        get_user_repository,
+        lambda: UserRepository(get_supabase()),
+    )
 
 
 def get_project_repository() -> ProjectRepository:
-    return ProjectRepository(get_supabase())
+    return _build_from_override(
+        get_project_repository,
+        lambda: ProjectRepository(get_supabase()),
+    )
 
 
 def get_chat_repository() -> ChatRepository:
-    return ChatRepository(get_supabase())
+    return _build_from_override(
+        get_chat_repository,
+        lambda: ChatRepository(get_supabase()),
+    )
 
 
 def get_asset_repository() -> AssetRepository:
-    return AssetRepository(get_supabase())
+    return _build_from_override(
+        get_asset_repository,
+        lambda: AssetRepository(get_supabase()),
+    )
 
 
 def get_shot_repository() -> ShotRepository:
-    return ShotRepository(get_supabase())
+    return _build_from_override(
+        get_shot_repository,
+        lambda: ShotRepository(get_supabase()),
+    )
 
 
 def get_activity_log_repository() -> ActivityLogRepository:
-    return ActivityLogRepository(get_supabase())
+    return _build_from_override(
+        get_activity_log_repository,
+        lambda: ActivityLogRepository(get_supabase()),
+    )
 
 
 def get_export_repository() -> ExportRepository:
-    return ExportRepository(get_supabase())
+    return _build_from_override(
+        get_export_repository,
+        lambda: ExportRepository(get_supabase()),
+    )
 
 
 class GenerationAttemptRepository(BaseRepository[dict[str, Any]]):
@@ -1317,20 +1479,16 @@ class GenerationAttemptRepository(BaseRepository[dict[str, Any]]):
     async def get_by_project(self, project_id: UUID) -> list[dict[str, Any]]:
         self._log_debug("Fetching generation attempts", project_id=str(project_id))
         try:
-            response = (
+            response = await self._execute(
                 self._table()
                 .select("*")
                 .eq("project_id", str(project_id))
                 .order("created_at", desc=False)
-                .execute()
             )
             return [self._parse_record(row) for row in response.data]
         except Exception as e:
             self._log_exception("get_by_project", e, project_id=str(project_id))
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error("get_by_project", project_id=str(project_id)) from e
 
 
 class PromptVersionRepository(BaseRepository[dict[str, Any]]):
@@ -1351,20 +1509,16 @@ class PromptVersionRepository(BaseRepository[dict[str, Any]]):
     async def get_by_project(self, project_id: UUID) -> list[dict[str, Any]]:
         self._log_debug("Fetching prompt versions", project_id=str(project_id))
         try:
-            response = (
+            response = await self._execute(
                 self._table()
                 .select("*")
                 .eq("project_id", str(project_id))
                 .order("created_at", desc=False)
-                .execute()
             )
             return [self._parse_record(row) for row in response.data]
         except Exception as e:
             self._log_exception("get_by_project", e, project_id=str(project_id))
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error("get_by_project", project_id=str(project_id)) from e
 
 
 class PipelineAuditRepository(BaseRepository[dict[str, Any]]):
@@ -1386,32 +1540,37 @@ class PipelineAuditRepository(BaseRepository[dict[str, Any]]):
     async def get_by_project(self, project_id: UUID) -> list[dict[str, Any]]:
         self._log_debug("Fetching pipeline audit entries", project_id=str(project_id))
         try:
-            response = (
+            response = await self._execute(
                 self._table()
                 .select("*")
                 .eq("project_id", str(project_id))
                 .order("created_at", desc=False)
-                .execute()
             )
             return [self._parse_record(row) for row in response.data]
         except Exception as e:
             self._log_exception("get_by_project", e, project_id=str(project_id))
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error("get_by_project", project_id=str(project_id)) from e
 
 
 def get_generation_attempt_repository() -> GenerationAttemptRepository:
-    return GenerationAttemptRepository(get_supabase())
+    return _build_from_override(
+        get_generation_attempt_repository,
+        lambda: GenerationAttemptRepository(get_supabase()),
+    )
 
 
 def get_prompt_version_repository() -> PromptVersionRepository:
-    return PromptVersionRepository(get_supabase())
+    return _build_from_override(
+        get_prompt_version_repository,
+        lambda: PromptVersionRepository(get_supabase()),
+    )
 
 
 def get_pipeline_audit_repository() -> PipelineAuditRepository:
-    return PipelineAuditRepository(get_supabase())
+    return _build_from_override(
+        get_pipeline_audit_repository,
+        lambda: PipelineAuditRepository(get_supabase()),
+    )
 
 
 # ============================================================================
@@ -1429,34 +1588,26 @@ class SubscriptionPlanRepository(BaseRepository[dict[str, Any]]):
     async def get_active_plans(self) -> list[dict[str, Any]]:
         self._log_debug("Fetching active subscription plans")
         try:
-            response = (
-                self._table()
-                .select("*")
-                .eq("is_active", True)
-                .order("sort_order", desc=False)
-                .execute()
+            response = await self._execute(
+                self._table().select("*").eq("is_active", True).order("sort_order", desc=False)
             )
             return response.data
         except Exception as e:
             self._log_exception("get_active_plans", e)
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error("get_active_plans") from e
 
     async def get_by_tier(self, tier: str) -> dict[str, Any] | None:
         self._log_debug("Fetching subscription plan by tier", tier=tier)
         try:
-            response = self._table().select("*").eq("tier", tier).eq("is_active", True).execute()
+            response = await self._execute(
+                self._table().select("*").eq("tier", tier).eq("is_active", True)
+            )
             if response.data:
                 return response.data[0]
             return None
         except Exception as e:
             self._log_exception("get_by_tier", e, tier=tier)
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error("get_by_tier", tier=tier) from e
 
 
 class SubscriptionRepository(BaseRepository[dict[str, Any]]):
@@ -1469,53 +1620,45 @@ class SubscriptionRepository(BaseRepository[dict[str, Any]]):
     async def get_by_user(self, user_id: UUID) -> list[dict[str, Any]]:
         self._log_debug("Fetching subscriptions by user", user_id=str(user_id))
         try:
-            response = (
+            response = await self._execute(
                 self._table()
                 .select("*, plan:plan_id(*)")
                 .eq("user_id", str(user_id))
                 .order("created_at", desc=True)
-                .execute()
             )
             return response.data
         except Exception as e:
             self._log_exception("get_by_user", e, user_id=str(user_id))
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error("get_by_user", user_id=str(user_id)) from e
 
     async def get_active_subscription(self, user_id: UUID) -> dict[str, Any] | None:
         self._log_debug("Fetching active subscription", user_id=str(user_id))
         try:
-            response = (
+            response = await self._execute(
                 self._table()
                 .select("*, plan:plan_id(*)")
                 .eq("user_id", str(user_id))
                 .in_("status", ["active", "trialing", "past_due"])
                 .order("created_at", desc=True)
                 .limit(1)
-                .execute()
             )
             if response.data:
                 return response.data[0]
             return None
         except Exception as e:
             self._log_exception("get_active_subscription", e, user_id=str(user_id))
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "get_active_subscription",
+                user_id=str(user_id),
+            ) from e
 
     async def get_by_stripe_id(self, stripe_subscription_id: str) -> dict[str, Any] | None:
         self._log_debug(
             "Fetching subscription by stripe id", stripe_subscription_id=stripe_subscription_id
         )
         try:
-            response = (
-                self._table()
-                .select("*")
-                .eq("stripe_subscription_id", stripe_subscription_id)
-                .execute()
+            response = await self._execute(
+                self._table().select("*").eq("stripe_subscription_id", stripe_subscription_id)
             )
             if response.data:
                 return response.data[0]
@@ -1524,10 +1667,10 @@ class SubscriptionRepository(BaseRepository[dict[str, Any]]):
             self._log_exception(
                 "get_by_stripe_id", e, stripe_subscription_id=stripe_subscription_id
             )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "get_by_stripe_id",
+                stripe_subscription_id=stripe_subscription_id,
+            ) from e
 
     async def update_status(self, subscription_id: UUID, status: str) -> dict[str, Any]:
         self._log_info(
@@ -1561,42 +1704,34 @@ class PaymentMethodRepository(BaseRepository[dict[str, Any]]):
     async def get_by_user(self, user_id: UUID) -> list[dict[str, Any]]:
         self._log_debug("Fetching payment methods by user", user_id=str(user_id))
         try:
-            response = (
+            response = await self._execute(
                 self._table()
                 .select("*")
                 .eq("user_id", str(user_id))
                 .order("is_default", desc=True)
                 .order("created_at", desc=True)
-                .execute()
             )
             return response.data
         except Exception as e:
             self._log_exception("get_by_user", e, user_id=str(user_id))
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error("get_by_user", user_id=str(user_id)) from e
 
     async def get_default(self, user_id: UUID) -> dict[str, Any] | None:
         self._log_debug("Fetching default payment method", user_id=str(user_id))
         try:
-            response = (
+            response = await self._execute(
                 self._table()
                 .select("*")
                 .eq("user_id", str(user_id))
                 .eq("is_default", True)
                 .limit(1)
-                .execute()
             )
             if response.data:
                 return response.data[0]
             return None
         except Exception as e:
             self._log_exception("get_default", e, user_id=str(user_id))
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error("get_default", user_id=str(user_id)) from e
 
     async def set_default(self, payment_method_id: UUID, user_id: UUID) -> dict[str, Any]:
         self._log_info(
@@ -1616,10 +1751,11 @@ class PaymentMethodRepository(BaseRepository[dict[str, Any]]):
             self._log_exception(
                 "set_default", e, payment_method_id=str(payment_method_id), user_id=str(user_id)
             )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "set_default",
+                payment_method_id=str(payment_method_id),
+                user_id=str(user_id),
+            ) from e
 
     async def create_payment_method(self, user_id: UUID, data: dict[str, Any]) -> dict[str, Any]:
         self._log_info("Creating payment method", user_id=str(user_id), keys=sorted(data.keys()))
@@ -1646,56 +1782,57 @@ class InvoiceRepository(BaseRepository[dict[str, Any]]):
             "Fetching invoices by user", user_id=str(user_id), limit=limit, offset=offset
         )
         try:
-            response = (
+            response = await self._execute(
                 self._table()
                 .select("*")
                 .eq("user_id", str(user_id))
                 .order("invoice_date", desc=True)
                 .range(offset, offset + limit - 1)
-                .execute()
             )
             return response.data
         except Exception as e:
             self._log_exception("get_by_user", e, user_id=str(user_id), limit=limit, offset=offset)
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "get_by_user",
+                user_id=str(user_id),
+                limit=limit,
+                offset=offset,
+            ) from e
 
     async def get_recent(self, user_id: UUID, limit: int = 10) -> list[dict[str, Any]]:
         self._log_debug("Fetching recent invoices", user_id=str(user_id), limit=limit)
         try:
-            response = (
+            response = await self._execute(
                 self._table()
                 .select("*")
                 .eq("user_id", str(user_id))
                 .order("invoice_date", desc=True)
                 .limit(limit)
-                .execute()
             )
             return response.data
         except Exception as e:
             self._log_exception("get_recent", e, user_id=str(user_id), limit=limit)
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "get_recent",
+                user_id=str(user_id),
+                limit=limit,
+            ) from e
 
     async def get_by_stripe_id(self, stripe_invoice_id: str) -> dict[str, Any] | None:
         self._log_debug("Fetching invoice by stripe id", stripe_invoice_id=stripe_invoice_id)
         try:
-            response = (
-                self._table().select("*").eq("stripe_invoice_id", stripe_invoice_id).execute()
+            response = await self._execute(
+                self._table().select("*").eq("stripe_invoice_id", stripe_invoice_id)
             )
             if response.data:
                 return response.data[0]
             return None
         except Exception as e:
             self._log_exception("get_by_stripe_id", e, stripe_invoice_id=stripe_invoice_id)
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Database error: {str(e)}",
-            )
+            raise self._repository_error(
+                "get_by_stripe_id",
+                stripe_invoice_id=stripe_invoice_id,
+            ) from e
 
 
 # ============================================================================
@@ -1704,16 +1841,28 @@ class InvoiceRepository(BaseRepository[dict[str, Any]]):
 
 
 def get_subscription_plan_repository() -> SubscriptionPlanRepository:
-    return SubscriptionPlanRepository(get_supabase())
+    return _build_from_override(
+        get_subscription_plan_repository,
+        lambda: SubscriptionPlanRepository(get_supabase()),
+    )
 
 
 def get_subscription_repository() -> SubscriptionRepository:
-    return SubscriptionRepository(get_supabase())
+    return _build_from_override(
+        get_subscription_repository,
+        lambda: SubscriptionRepository(get_supabase()),
+    )
 
 
 def get_payment_method_repository() -> PaymentMethodRepository:
-    return PaymentMethodRepository(get_supabase())
+    return _build_from_override(
+        get_payment_method_repository,
+        lambda: PaymentMethodRepository(get_supabase()),
+    )
 
 
 def get_invoice_repository() -> InvoiceRepository:
-    return InvoiceRepository(get_supabase())
+    return _build_from_override(
+        get_invoice_repository,
+        lambda: InvoiceRepository(get_supabase()),
+    )

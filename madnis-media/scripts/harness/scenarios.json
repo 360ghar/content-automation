@@ -1,0 +1,104 @@
+[
+  {
+    "id": "backend-api-contracts",
+    "description": "Backend API and payload contract regressions.",
+    "pathPrefixes": [
+      "apps/backend/app/api/",
+      "apps/backend/app/db/",
+      "apps/backend/app/models/",
+      "apps/backend/app/pipeline/",
+      "apps/backend/app/schemas/",
+      "apps/backend/app/services/",
+      "packages/contracts/",
+      "packages/shared/"
+    ],
+    "checks": [
+      "apps/backend/tests/test_api_contracts.py",
+      "apps/backend/tests/test_api_end_to_end.py",
+      "apps/backend/tests/test_async_io_contracts.py",
+      "apps/backend/tests/test_prd_gap_contracts.py"
+    ],
+    "cwd": "apps/backend",
+    "commands": [
+      "../../scripts/harness/backend-pytest.sh tests/test_api_contracts.py tests/test_api_end_to_end.py tests/test_async_io_contracts.py tests/test_prd_gap_contracts.py"
+    ]
+  },
+  {
+    "id": "backend-pipeline-contracts",
+    "description": "Pipeline boundary, resume, checkpoint, and orchestration regressions.",
+    "pathPrefixes": [
+      "apps/backend/app/pipeline/",
+      "apps/backend/app/agents/",
+      "apps/backend/app/utils/websocket.py",
+      "apps/backend/app/main.py"
+    ],
+    "checks": [
+      "apps/backend/tests/test_pipeline_orchestrator.py",
+      "apps/backend/tests/test_pipeline_optimization_contracts.py",
+      "apps/backend/tests/test_pipeline_e2e.py",
+      "apps/backend/tests/test_ideation_chat_service.py",
+      "apps/backend/tests/test_media_pipeline_service.py"
+    ],
+    "cwd": "apps/backend",
+    "commands": [
+      "../../scripts/harness/backend-pytest.sh tests/test_pipeline_orchestrator.py tests/test_pipeline_optimization_contracts.py tests/test_pipeline_e2e.py tests/test_ideation_chat_service.py tests/test_media_pipeline_service.py"
+    ]
+  },
+  {
+    "id": "backend-migration-contracts",
+    "description": "Schema and migration contract checks.",
+    "pathPrefixes": [
+      "supabase/migrations/",
+      "supabase/manual/"
+    ],
+    "checks": [
+      "apps/backend/tests/test_migration_contracts.py"
+    ],
+    "cwd": "apps/backend",
+    "commands": [
+      "../../scripts/harness/backend-pytest.sh tests/test_migration_contracts.py"
+    ]
+  },
+  {
+    "id": "frontend-boundary-contracts",
+    "description": "Frontend type, lint, and realtime boundary-state coverage.",
+    "pathPrefixes": [
+      "apps/frontend/",
+      "packages/contracts/",
+      "packages/shared/"
+    ],
+    "checks": [
+      "apps/frontend/src/hooks/pipelineRealtimeState.test.ts",
+      "apps/frontend/src/pages/pipelineDashboardState.test.ts",
+      "apps/frontend/src/project-workspace/state.test.ts",
+      "apps/frontend/src/services/projectDetailsService.test.ts",
+      "apps/frontend/src/services/api.test.ts",
+      "apps/frontend/src/services/authService.test.ts",
+      "apps/frontend/src/services/websocketService.test.ts",
+      "apps/frontend/src/components/dashboard/projectSetupFormState.test.ts"
+    ],
+    "commands": [
+      "npm run lint -w madnis-frontend",
+      "npm run test -w madnis-frontend",
+      "npm run test:boundary-status -w madnis-frontend"
+    ]
+  },
+  {
+    "id": "persistent-smoke-contracts",
+    "description": "Persistent environment smoke checks.",
+    "pathPrefixes": [],
+    "checks": [
+      "apps/backend/tests/test_persistent_contracts.py"
+    ],
+    "cwd": "apps/backend",
+    "commands": [
+      "../../scripts/harness/backend-pytest.sh tests/test_persistent_contracts.py"
+    ],
+    "requiredEnv": [
+      "RUN_PERSISTENT_SMOKE",
+      "TEST_AUTH_TOKEN",
+      "TEST_PROJECT_ID"
+    ],
+    "defaultOnEmpty": false
+  }
+]

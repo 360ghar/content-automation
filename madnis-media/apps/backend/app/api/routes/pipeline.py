@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from app.api.deps import CurrentUserId
 from app.api.routes.access import ensure_project_access
+from app.core.exceptions import PermissionDeniedError
 from app.db import (
     ActivityLogRepository,
     AssetRepository,
@@ -18,6 +19,7 @@ from app.db import (
     get_project_repository,
     get_shot_repository,
 )
+from app.modules.pipeline import ProjectDetailsService, get_project_details_service
 from app.pipeline.orchestrator import (
     continue_pipeline_stage,
     extend_pipeline_scope,
@@ -32,7 +34,12 @@ from app.pipeline.orchestrator import (
     update_pipeline_prompt,
 )
 from app.pipeline.phases import Phase, PipelineStage, PipelineStatus
-from app.services.project_details_service import get_project_details_service
+from app.pipeline.readiness import (
+    PipelineReadinessReport,
+    evaluate_pipeline_readiness,
+    resolve_pipeline_scope,
+)
+from app.services.billing_service import BillingService, get_billing_service
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -50,8 +57,21 @@ PIPELINE_PHASES = (
 )
 
 
+def _get_project_details_service(
+    project_repo: ProjectRepository = Depends(get_project_repository),
+    asset_repo: AssetRepository = Depends(get_asset_repository),
+    shot_repo: ShotRepository = Depends(get_shot_repository),
+) -> ProjectDetailsService:
+    return get_project_details_service(
+        project_repo=project_repo,
+        asset_repo=asset_repo,
+        shot_repo=shot_repo,
+    )
+
+
 class PipelineStatusResponse(BaseModel):
     project_id: UUID
+    run_id: str | None = None
     status: str
     current_phase: str
     progress: float
@@ -59,6 +79,15 @@ class PipelineStatusResponse(BaseModel):
     error_message: str | None = None
     checkpoint_required: str | None = None
     live_generations: list[dict[str, Any]] = Field(default_factory=list)
+    current_stage: str | None = None
+    completed_stages: list[str] = Field(default_factory=list)
+    scope: dict[str, Any] = Field(default_factory=dict)
+    status_revision: int = 0
+    last_persisted_at: str | None = None
+    persistence_mode: str = "unknown"
+    degraded_reasons: list[str] = Field(default_factory=list)
+    last_error_code: str | None = None
+    last_error_stage: str | None = None
 
 
 class CheckpointApproveRequest(BaseModel):
@@ -81,6 +110,7 @@ class ExtendScopeRequest(BaseModel):
 
 class ContinueStageRequest(BaseModel):
     """Empty body - just signals the user wants to continue."""
+
     pass
 
 
@@ -195,6 +225,13 @@ def _phase_name(phase: Phase | int | str) -> str:
     return str(phase).lower()
 
 
+def _pipeline_scope_preferences(
+    project: dict[str, Any],
+) -> tuple[PipelineStage, bool, bool, bool]:
+    preferences = project.get("user_preferences") if isinstance(project, dict) else None
+    return resolve_pipeline_scope(preferences if isinstance(preferences, dict) else None)
+
+
 def _phase_map(status_obj: PipelineStatus) -> dict[str, dict[str, Any]]:
     current_phase_name = _phase_name(status_obj.current_phase)
     current_index = (
@@ -223,7 +260,11 @@ def _phase_map(status_obj: PipelineStatus) -> dict[str, dict[str, Any]]:
         elif phase_window.get("started_at") and phase == current_phase_name and progress <= 0:
             progress = 0.01
 
-        phases[phase] = {"status": state, "progress": progress, "error": status_obj.error}
+        phases[phase] = {
+            "status": state,
+            "progress": progress,
+            "error": status_obj.error_message or status_obj.error,
+        }
 
     return phases
 
@@ -235,7 +276,10 @@ def _live_generations_payload(context: dict[str, Any] | None) -> list[dict[str, 
     if not isinstance(live_generations, list):
         return []
     items = [item for item in live_generations if isinstance(item, dict)]
-    items.sort(key=lambda item: str(item.get("updated_at") or item.get("started_at") or ""), reverse=True)
+    items.sort(
+        key=lambda item: str(item.get("updated_at") or item.get("started_at") or ""),
+        reverse=True,
+    )
     return items
 
 
@@ -251,6 +295,7 @@ def _status_payload(
         }
         return {
             "project_id": project_id,
+            "run_id": None,
             "status": "pending",
             "current_phase": "idle",
             "progress": 0.0,
@@ -261,6 +306,12 @@ def _status_payload(
             "current_stage": "scripts",
             "completed_stages": [],
             "scope": {},
+            "status_revision": 0,
+            "last_persisted_at": None,
+            "persistence_mode": "unknown",
+            "degraded_reasons": [],
+            "last_error_code": None,
+            "last_error_stage": None,
         }
 
     current_phase = _phase_name(status_obj.current_phase)
@@ -268,16 +319,23 @@ def _status_payload(
 
     return {
         "project_id": project_id,
+        "run_id": status_obj.run_id,
         "status": status_obj.status,
         "current_phase": current_phase,
         "progress": float(status_obj.overall_progress),
         "phases": _phase_map(status_obj),
-        "error_message": status_obj.error,
+        "error_message": status_obj.error_message or status_obj.error,
         "checkpoint_required": checkpoint_required,
         "live_generations": _live_generations_payload(context),
         "current_stage": status_obj.current_stage.value if status_obj.current_stage else "scripts",
         "completed_stages": [s.value for s in status_obj.completed_stages],
         "scope": status_obj.scope.model_dump() if status_obj.scope else {},
+        "status_revision": status_obj.status_revision,
+        "last_persisted_at": status_obj.last_persisted_at,
+        "persistence_mode": status_obj.persistence_mode,
+        "degraded_reasons": list(status_obj.degraded_reasons),
+        "last_error_code": status_obj.last_error_code,
+        "last_error_stage": status_obj.last_error_stage,
     }
 
 
@@ -286,6 +344,7 @@ async def start_pipeline(
     project_id: UUID,
     current_user_id: CurrentUserId,
     project_repo: ProjectRepository = Depends(get_project_repository),
+    billing_service: BillingService = Depends(get_billing_service),
 ) -> MessageResponse:
     logger.info(
         "Starting pipeline",
@@ -293,25 +352,70 @@ async def start_pipeline(
     )
     project = await _check_project_access(project_id, current_user_id, project_repo)
 
+    subscription = await billing_service.get_current_subscription(current_user_id)
+    if not subscription:
+        raise PermissionDeniedError(
+            message="Active subscription required to start pipeline",
+            resource_type="subscription",
+        )
+
+    target_stage, skip_audio, qc_required, require_approval = _pipeline_scope_preferences(project)
+    readiness = evaluate_pipeline_readiness(
+        project_id=project_id,
+        target_stage=target_stage,
+        skip_audio=skip_audio,
+        qc_required=qc_required,
+        require_approval=require_approval,
+    )
+    if not readiness.ready:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "PIPELINE_NOT_READY",
+                "message": "Pipeline prerequisites are not satisfied for the requested scope",
+                "details": readiness.model_dump(mode="json"),
+            },
+        )
+
     idea_document = project.get("idea_document")
     initial_idea = ""
     if isinstance(idea_document, dict):
         initial_idea = str(
-            idea_document.get("raw_idea")
-            or idea_document.get("creative_summary")
-            or ""
+            idea_document.get("raw_idea") or idea_document.get("creative_summary") or ""
         ).strip()
     if not initial_idea:
         initial_idea = str(project.get("description") or "").strip()
     if not initial_idea:
-        initial_idea = str(project.get("name") or project.get("title") or "").strip()
+        # row_mappers.map_project_row() already normalises title -> name
+        initial_idea = str(project.get("name") or "").strip()
 
     start_context = {"initial_idea": initial_idea} if initial_idea else {}
     # Pass user_preferences so the orchestrator doesn't need a separate repo call
     user_preferences = project.get("user_preferences")
     if isinstance(user_preferences, dict):
-        start_context["user_preferences"] = user_preferences
-    await start_pipeline_for_project(project_id, initial_idea=initial_idea, context=start_context or None)
+        start_context["user_preferences"] = {
+            **user_preferences,
+            "target_stage": target_stage.value,
+            "skip_audio": skip_audio,
+            "qc_required": qc_required,
+            "require_approval": require_approval,
+        }
+    try:
+        await start_pipeline_for_project(
+            project_id,
+            initial_idea=initial_idea,
+            context=start_context or None,
+        )
+    except RuntimeError as exc:
+        if "SUPABASE_SERVICE_KEY" not in str(exc):
+            raise
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "PIPELINE_PERSISTENCE_UNAVAILABLE",
+                "message": str(exc),
+            },
+        ) from exc
     pipeline_status = await get_pipeline_status(project_id)
     pipeline_context = await get_pipeline_orchestrator().get_context(project_id)
     logger.info(
@@ -332,11 +436,29 @@ async def start_pipeline(
     )
 
 
+@router.get("/projects/{project_id}/pipeline/readiness", response_model=PipelineReadinessReport)
+async def get_pipeline_readiness(
+    project_id: UUID,
+    current_user_id: CurrentUserId,
+    project_repo: ProjectRepository = Depends(get_project_repository),
+) -> PipelineReadinessReport:
+    project = await _check_project_access(project_id, current_user_id, project_repo)
+    target_stage, skip_audio, qc_required, require_approval = _pipeline_scope_preferences(project)
+    return evaluate_pipeline_readiness(
+        project_id=project_id,
+        target_stage=target_stage,
+        skip_audio=skip_audio,
+        qc_required=qc_required,
+        require_approval=require_approval,
+    )
+
+
 @router.post("/projects/{project_id}/pipeline/resume", response_model=MessageResponse)
 async def resume_pipeline(
     project_id: UUID,
     current_user_id: CurrentUserId,
     project_repo: ProjectRepository = Depends(get_project_repository),
+    billing_service: BillingService = Depends(get_billing_service),
 ) -> MessageResponse:
     logger.info(
         "Resuming pipeline",
@@ -344,7 +466,25 @@ async def resume_pipeline(
     )
     await _check_project_access(project_id, current_user_id, project_repo)
 
-    await resume_pipeline_for_project(project_id)
+    subscription = await billing_service.get_current_subscription(current_user_id)
+    if not subscription:
+        raise PermissionDeniedError(
+            message="Active subscription required to resume pipeline",
+            resource_type="subscription",
+        )
+
+    try:
+        await resume_pipeline_for_project(project_id)
+    except RuntimeError as exc:
+        if "SUPABASE_SERVICE_KEY" not in str(exc):
+            raise
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "PIPELINE_PERSISTENCE_UNAVAILABLE",
+                "message": str(exc),
+            },
+        ) from exc
     pipeline_status = await get_pipeline_status(project_id)
     pipeline_context = await get_pipeline_orchestrator().get_context(project_id)
     current_phase = _phase_name(pipeline_status.current_phase) if pipeline_status else "ideation"
@@ -429,12 +569,20 @@ async def retry_phase(
     phase: str,
     current_user_id: CurrentUserId,
     project_repo: ProjectRepository = Depends(get_project_repository),
+    billing_service: BillingService = Depends(get_billing_service),
 ) -> MessageResponse:
     logger.info(
         "Retrying pipeline phase",
         extra={"project_id": str(project_id), "phase": phase, "user_id": str(current_user_id)},
     )
     await _check_project_access(project_id, current_user_id, project_repo)
+
+    subscription = await billing_service.get_current_subscription(current_user_id)
+    if not subscription:
+        raise PermissionDeniedError(
+            message="Active subscription required to retry pipeline phases",
+            resource_type="subscription",
+        )
 
     if phase not in PIPELINE_PHASES:
         logger.warning("Invalid pipeline phase for retry", extra={"phase": phase})
@@ -463,12 +611,15 @@ async def retry_phase_with_body(
     request: RetryPhaseRequest,
     current_user_id: CurrentUserId,
     project_repo: ProjectRepository = Depends(get_project_repository),
+    billing_service: BillingService = Depends(get_billing_service),
 ) -> MessageResponse:
     logger.debug(
         "Retry phase body endpoint invoked",
         extra={"project_id": str(project_id), "phase": request.phase},
     )
-    return await retry_phase(project_id, request.phase, current_user_id, project_repo=project_repo)
+    return await retry_phase(
+        project_id, request.phase, current_user_id, project_repo=project_repo, billing_service=billing_service
+    )
 
 
 @router.get("/projects/{project_id}/prompts", response_model=PromptListResponse)
@@ -887,10 +1038,15 @@ async def extend_scope(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e),
         )
+    pipeline_status = await get_pipeline_status(project_id)
+    pipeline_context = await get_pipeline_orchestrator().get_context(project_id)
 
     return MessageResponse(
         message=f"Pipeline scope extended to '{request.target_stage}'",
-        data={"target_stage": request.target_stage},
+        data={
+            "target_stage": request.target_stage,
+            "pipeline": _status_payload(project_id, pipeline_status, pipeline_context),
+        },
     )
 
 
@@ -917,9 +1073,14 @@ async def continue_stage(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e),
         )
+    pipeline_status = await get_pipeline_status(project_id)
+    pipeline_context = await get_pipeline_orchestrator().get_context(project_id)
 
     return MessageResponse(
         message="Pipeline continuing to next stage",
+        data={
+            "pipeline": _status_payload(project_id, pipeline_status, pipeline_context),
+        },
     )
 
 
@@ -1091,6 +1252,9 @@ class GenerationStatsResponse(BaseModel):
 
 class ProjectArtifactResponse(BaseModel):
     id: str
+    run_id: str | None = None
+    node_id: str | None = None
+    sequence: int | None = None
     phase: str
     source_type: str
     source_id: str
@@ -1106,9 +1270,11 @@ class ProjectArtifactResponse(BaseModel):
     mime_type: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
     parent_artifact_id: str | None = None
+    visibility: str | None = None
 
 
 class LivePacketResponse(BaseModel):
+    run_id: str | None = None
     current_phase: str
     overall_progress: float
     live_generations: list[dict[str, Any]] = Field(default_factory=list)
@@ -1261,6 +1427,9 @@ def _to_generation_stats_response(stats: Any) -> GenerationStatsResponse:
 def _to_project_artifact_response(artifact: Any) -> ProjectArtifactResponse:
     return ProjectArtifactResponse(
         id=artifact.id,
+        run_id=getattr(artifact, "run_id", None),
+        node_id=getattr(artifact, "node_id", None),
+        sequence=getattr(artifact, "sequence", None),
         phase=artifact.phase,
         source_type=artifact.source_type,
         source_id=artifact.source_id,
@@ -1276,11 +1445,13 @@ def _to_project_artifact_response(artifact: Any) -> ProjectArtifactResponse:
         mime_type=artifact.mime_type,
         metadata=artifact.metadata,
         parent_artifact_id=artifact.parent_artifact_id,
+        visibility=getattr(artifact, "visibility", None),
     )
 
 
 def _to_live_packet_response(packet: Any) -> LivePacketResponse:
     return LivePacketResponse(
+        run_id=getattr(packet, "run_id", None),
         current_phase=packet.current_phase,
         overall_progress=packet.overall_progress,
         live_generations=packet.live_generations,
@@ -1293,6 +1464,7 @@ async def get_project_details(
     project_id: UUID,
     current_user_id: CurrentUserId,
     project_repo: ProjectRepository = Depends(get_project_repository),
+    details_service: ProjectDetailsService = Depends(_get_project_details_service),
 ) -> ProjectDetailsResponse:
     """Get complete details for a project including all phases, assets, and shots."""
     logger.info(
@@ -1301,7 +1473,6 @@ async def get_project_details(
     )
     await _check_project_access(project_id, current_user_id, project_repo)
 
-    details_service = get_project_details_service()
     details = await details_service.get_project_details(project_id)
 
     logger.info(
@@ -1333,21 +1504,28 @@ async def get_asset_details(
     asset_id: str,
     current_user_id: CurrentUserId,
     project_repo: ProjectRepository = Depends(get_project_repository),
+    details_service: ProjectDetailsService = Depends(_get_project_details_service),
 ) -> AssetDetailsResponse:
     """Get detailed information for a specific asset including prompts, references, and history."""
     logger.info(
         "Fetching asset details",
-        extra={"project_id": str(project_id), "asset_id": asset_id, "user_id": str(current_user_id)},
+        extra={
+            "project_id": str(project_id),
+            "asset_id": asset_id,
+            "user_id": str(current_user_id),
+        },
     )
     await _check_project_access(project_id, current_user_id, project_repo)
 
-    details_service = get_project_details_service()
     details = await details_service.get_asset_details(project_id, asset_id)
 
     if not details:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found")
 
-    logger.info("Asset details fetched", extra={"project_id": str(project_id), "asset_id": asset_id})
+    logger.info(
+        "Asset details fetched",
+        extra={"project_id": str(project_id), "asset_id": asset_id},
+    )
 
     return _to_asset_details_response(details)
 
@@ -1358,6 +1536,7 @@ async def get_shot_details(
     shot_id: str,
     current_user_id: CurrentUserId,
     project_repo: ProjectRepository = Depends(get_project_repository),
+    details_service: ProjectDetailsService = Depends(_get_project_details_service),
 ) -> ShotDetailsResponse:
     """Get detailed information for a specific shot including all related assets and continuity."""
     logger.info(
@@ -1366,7 +1545,6 @@ async def get_shot_details(
     )
     await _check_project_access(project_id, current_user_id, project_repo)
 
-    details_service = get_project_details_service()
     details = await details_service.get_shot_details(project_id, shot_id)
 
     if not details:
@@ -1377,21 +1555,28 @@ async def get_shot_details(
     return _to_shot_details_response(details)
 
 
-@router.get("/projects/{project_id}/prompts/{prompt_id}/details", response_model=PromptDetailsResponse)
+@router.get(
+    "/projects/{project_id}/prompts/{prompt_id}/details",
+    response_model=PromptDetailsResponse,
+)
 async def get_prompt_details(
     project_id: UUID,
     prompt_id: str,
     current_user_id: CurrentUserId,
     project_repo: ProjectRepository = Depends(get_project_repository),
+    details_service: ProjectDetailsService = Depends(_get_project_details_service),
 ) -> PromptDetailsResponse:
     """Get the details and evolution of a prompt including versions and generated assets."""
     logger.info(
         "Fetching prompt details",
-        extra={"project_id": str(project_id), "prompt_id": prompt_id, "user_id": str(current_user_id)},
+        extra={
+            "project_id": str(project_id),
+            "prompt_id": prompt_id,
+            "user_id": str(current_user_id),
+        },
     )
     await _check_project_access(project_id, current_user_id, project_repo)
 
-    details_service = get_project_details_service()
     prompt_details = await details_service.get_prompt_details(project_id, prompt_id)
 
     logger.info(

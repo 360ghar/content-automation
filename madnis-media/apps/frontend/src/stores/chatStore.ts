@@ -1,6 +1,17 @@
 import { create } from 'zustand'
 import { devtools } from 'zustand/middleware'
+import { generateId } from '@/lib/utils'
+import { api } from '@/services/api'
 import type { Message, IdeaDocument, ConfidenceScores } from '@/types'
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('Stream read timed out')), ms)
+    ),
+  ])
+}
 
 interface ChatState {
   messages: Message[]
@@ -21,26 +32,8 @@ interface ChatState {
   setConfidenceScores: (scores: ConfidenceScores | null) => void
 }
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:3000/api'
 let activeStreamController: AbortController | null = null
 let activeStreamToken = 0
-
-function getAuthToken(): string {
-  const stored = localStorage.getItem('auth-storage')
-  if (stored) {
-    try {
-      const parsed = JSON.parse(stored)
-      return parsed.state?.session?.access_token || ''
-    } catch {
-      return ''
-    }
-  }
-  return ''
-}
-
-function generateId(): string {
-  return `msg_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
-}
 
 export const useChatStore = create<ChatState>()(
   devtools(
@@ -67,7 +60,6 @@ export const useChatStore = create<ChatState>()(
 
       sendMessage: async (content, projectId) => {
         if (activeStreamController) {
-          activeStreamToken += 1
           activeStreamController.abort()
           activeStreamController = null
         }
@@ -76,7 +68,7 @@ export const useChatStore = create<ChatState>()(
         activeStreamController = controller
 
         const userMessage: Message = {
-          id: generateId(),
+          id: generateId('msg'),
           role: 'user',
           content,
           created_at: new Date().toISOString(),
@@ -88,13 +80,14 @@ export const useChatStore = create<ChatState>()(
           error: null,
         }))
 
-        const assistantMessageId = generateId()
+        const assistantMessageId = generateId('msg')
         const assistantMessage: Message = {
           id: assistantMessageId,
           role: 'assistant',
           content: '',
           created_at: new Date().toISOString(),
           isStreaming: true,
+          metadata: {},
         }
 
         set((state) => ({ 
@@ -102,12 +95,12 @@ export const useChatStore = create<ChatState>()(
           isStreaming: true,
         }))
 
+        let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
         try {
-          const response = await fetch(`${API_BASE}/projects/${projectId}/messages/stream`, {
+          const response = await api.fetchResponse(`/projects/${projectId}/messages/stream`, {
             method: 'POST',
             headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${getAuthToken()}`,
+              Accept: 'text/event-stream',
             },
             body: JSON.stringify({ content }),
             signal: controller.signal,
@@ -117,7 +110,7 @@ export const useChatStore = create<ChatState>()(
             throw new Error(`HTTP ${response.status}`)
           }
 
-          const reader = response.body?.getReader()
+          reader = response.body?.getReader()
           const decoder = new TextDecoder()
 
           if (!reader) {
@@ -125,6 +118,7 @@ export const useChatStore = create<ChatState>()(
           }
 
           let fullContent = ''
+          let finalAssistantMessage: Partial<Message> | null = null
           let rafId: number | null = null
           let pendingFlush = false
 
@@ -160,6 +154,17 @@ export const useChatStore = create<ChatState>()(
               scheduleFlush()
             } else if (data.type === 'message' && data.message?.content) {
               fullContent = data.message.content
+              finalAssistantMessage = {
+                id: typeof data.message.id === 'string' ? data.message.id : assistantMessageId,
+                created_at:
+                  typeof data.message.created_at === 'string'
+                    ? data.message.created_at
+                    : new Date().toISOString(),
+                metadata:
+                  data.message.metadata && typeof data.message.metadata === 'object'
+                    ? (data.message.metadata as Record<string, unknown>)
+                    : {},
+              }
               scheduleFlush()
             } else if (data.type === 'idea_document') {
               set({ ideaDocument: data.document })
@@ -176,7 +181,7 @@ export const useChatStore = create<ChatState>()(
           let streamDone = false
           let buffer = ''
           for (; !streamDone;) {
-            const { done, value } = await reader.read()
+            const { done, value } = await withTimeout(reader.read(), 30_000)
             if (done) break
 
             buffer += decoder.decode(value, { stream: true })
@@ -249,7 +254,12 @@ export const useChatStore = create<ChatState>()(
           set((state) => ({
             messages: state.messages.map((msg) =>
               msg.id === assistantMessageId
-                ? { ...msg, content: fullContent, isStreaming: false }
+                ? {
+                    ...msg,
+                    ...finalAssistantMessage,
+                    content: fullContent,
+                    isStreaming: false,
+                  }
                 : msg
             ),
             isLoading: false,
@@ -260,6 +270,25 @@ export const useChatStore = create<ChatState>()(
             if (streamToken === activeStreamToken) {
               set({ isLoading: false, isStreaming: false })
             }
+            return
+          }
+          if (error instanceof Error && error.message === 'Stream read timed out') {
+            if (reader) {
+              await reader.cancel()
+            }
+            if (streamToken !== activeStreamToken) {
+              return
+            }
+            set((state) => ({
+              messages: state.messages.map((msg) =>
+                msg.id === assistantMessageId
+                  ? { ...msg, isStreaming: false }
+                  : msg
+              ),
+              error: 'Response timed out. Try sending your message again.',
+              isLoading: false,
+              isStreaming: false,
+            }))
             return
           }
           if (streamToken !== activeStreamToken) {

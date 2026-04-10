@@ -102,8 +102,7 @@ export const assetService = {
   },
 
   async approveAsset(id: string): Promise<Asset> {
-    await api.post(`/assets/${id}/approve`, {})
-    const payload = await api.get<Record<string, unknown>>(`/assets/${id}`)
+    const payload = await api.post<Record<string, unknown>>(`/assets/${id}/approve`, {})
     return normalizeAsset(payload)
   },
 

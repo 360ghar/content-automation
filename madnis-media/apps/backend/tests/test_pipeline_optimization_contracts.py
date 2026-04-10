@@ -12,6 +12,7 @@ import pytest
 from app.api import deps as deps_module
 from app.main import should_log_handled_exception, should_log_request
 from app.models import (
+    CharacterDefinition,
     DialogueLine,
     MasterScript,
     MusicSpec,
@@ -22,7 +23,7 @@ from app.models import (
     StyleGuide,
 )
 from app.pipeline.orchestrator import PipelineOrchestrator
-from app.pipeline.phases import Phase6_AudioProduction
+from app.pipeline.phases import Phase, Phase6_AudioProduction, PhaseResult, PipelineStatus
 from app.utils.logger import should_emit_repository_log
 from app.utils.websocket import ConnectionManager
 
@@ -41,7 +42,37 @@ def _contains_datetime(value):
     return False
 
 
-def test_project_document_persistence_serializes_nested_datetimes(monkeypatch: pytest.MonkeyPatch) -> None:
+def _wire_status_store(
+    monkeypatch: pytest.MonkeyPatch,
+    orchestrator: PipelineOrchestrator,
+    status: PipelineStatus,
+) -> None:
+    status_box = {"value": status}
+
+    async def fake_load_status(_project_id):
+        return status_box["value"]
+
+    async def fake_save_status(_project_id, next_status: PipelineStatus) -> None:
+        status_box["value"] = next_status
+
+    async def _noop_async(*_args, **_kwargs) -> None:
+        return None
+
+    monkeypatch.setattr(orchestrator, "_load_status", fake_load_status)
+    monkeypatch.setattr(orchestrator, "_save_status", fake_save_status)
+    monkeypatch.setattr(orchestrator, "_save_bundle_snapshot", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(orchestrator, "_emit_pipeline", _noop_async)
+    monkeypatch.setattr(orchestrator, "_emit_time_estimate", _noop_async)
+    monkeypatch.setattr(orchestrator, "_emit_processing_log", _noop_async)
+    monkeypatch.setattr(orchestrator, "_log_activity", _noop_async)
+    monkeypatch.setattr(orchestrator, "_record_phase_audit", _noop_async)
+    monkeypatch.setattr("app.pipeline.orchestrator.emit_stage_complete", _noop_async)
+    monkeypatch.setattr("app.pipeline.orchestrator.emit_scope_reached", _noop_async)
+
+
+def test_project_document_persistence_serializes_nested_datetimes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     orchestrator = PipelineOrchestrator()
     project_id = uuid4()
     captured: dict[str, dict] = {}
@@ -88,7 +119,9 @@ def test_project_document_persistence_serializes_nested_datetimes(monkeypatch: p
     assert captured["master_script"]["shots"][0]["shot_id"] == "shot_001"
 
 
-def test_phase_audit_persistence_serializes_nested_datetimes(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_phase_audit_persistence_serializes_nested_datetimes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     orchestrator = PipelineOrchestrator()
     project_id = uuid4()
     captured: list[dict] = []
@@ -162,6 +195,43 @@ def test_pipeline_start_guard_prevents_side_effects_for_missing_project(
     assert project_id not in orchestrator._running_pipelines
 
 
+def test_completed_pipeline_tasks_are_removed_from_running_registry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    orchestrator = PipelineOrchestrator()
+    project_id = uuid4()
+
+    class FakeProjectRepository:
+        async def get(self, project_id_value: UUID):
+            _ = project_id_value
+            return {"id": str(project_id), "user_preferences": {}}
+
+        async def get_by_id(self, project_id_value: UUID):
+            return await self.get(project_id_value)
+
+    async def _noop_async(*_args, **_kwargs) -> None:
+        return None
+
+    async def fake_run_pipeline(_project_id, _context, start_phase=None) -> None:
+        _ = start_phase
+        return None
+
+    monkeypatch.setattr("app.db.get_project_repository", lambda: FakeProjectRepository())
+    monkeypatch.setattr(orchestrator, "_save_status", _noop_async)
+    monkeypatch.setattr(orchestrator, "_save_bundle_snapshot", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(orchestrator, "_emit_processing_log", _noop_async)
+    monkeypatch.setattr(orchestrator, "_run_pipeline", fake_run_pipeline)
+
+    async def scenario() -> None:
+        await orchestrator.start_pipeline(project_id, {"initial_idea": "seed"})
+        assert project_id in orchestrator._running_pipelines
+        await asyncio.sleep(0)
+
+    _run(scenario())
+
+    assert project_id not in orchestrator._running_pipelines
+
+
 def test_audio_production_runs_dialogue_music_and_sfx_in_parallel(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
@@ -222,6 +292,13 @@ def test_audio_production_runs_dialogue_music_and_sfx_in_parallel(
     master_script = MasterScript(
         metadata=ProjectMetadata(title="Parallel Audio"),
         style_guide=StyleGuide(music_spec=MusicSpec(genre="ambient")),
+        characters={
+            "lead": CharacterDefinition(
+                character_id="lead",
+                name="Lead",
+                role="protagonist",
+            )
+        },
         shots=[
             ShotDefinition(
                 shot_id="shot_001",
@@ -241,7 +318,9 @@ def test_audio_production_runs_dialogue_music_and_sfx_in_parallel(
                     ),
                 ],
                 sfx_cues=[
-                    SFXCue(description="Footsteps on wet pavement", timing_offset=0.1, duration=1.0),
+                    SFXCue(
+                        description="Footsteps on wet pavement", timing_offset=0.1, duration=1.0
+                    ),
                     SFXCue(description="Distant siren", timing_offset=1.5, duration=1.0),
                 ],
             )
@@ -286,7 +365,9 @@ def test_audio_production_cancels_sibling_tasks_on_failure(
         except asyncio.CancelledError:
             cancellations["music"] = True
             raise
-        return GeneratedMediaAsset(bytes_data=b"music", extension="mp3", provider="test", metadata={})
+        return GeneratedMediaAsset(
+            bytes_data=b"music", extension="mp3", provider="test", metadata={}
+        )
 
     async def slow_sfx(**_kwargs):
         try:
@@ -303,6 +384,13 @@ def test_audio_production_cancels_sibling_tasks_on_failure(
     master_script = MasterScript(
         metadata=ProjectMetadata(title="Audio Failure"),
         style_guide=StyleGuide(music_spec=MusicSpec(genre="ambient")),
+        characters={
+            "lead": CharacterDefinition(
+                character_id="lead",
+                name="Lead",
+                role="protagonist",
+            )
+        },
         shots=[
             ShotDefinition(
                 shot_id="shot_001",
@@ -400,3 +488,101 @@ def test_websocket_buffer_logging_is_deduplicated() -> None:
     assert first is True
     assert second is False
     assert different is True
+
+
+def test_websocket_buffer_prunes_stale_projects_without_connections() -> None:
+    manager = ConnectionManager()
+    manager._buffer_retention_seconds = 10.0
+
+    manager._buffer_event("stale-project", {"type": "pipeline_progress"})
+    manager._buffer_event("active-project", {"type": "pipeline_progress"})
+    manager._event_buffer_updated_at["stale-project"] = 0.0
+    manager._event_buffer_updated_at["active-project"] = 0.0
+    manager.active_connections["active-project"] = [object()]  # type: ignore[list-item]
+
+    manager._prune_stale_buffers(now_timestamp=11.0)
+
+    assert "stale-project" not in manager._event_buffer
+    assert "active-project" in manager._event_buffer
+
+
+def test_websocket_buffer_replay_does_not_clear_shared_project_history() -> None:
+    manager = ConnectionManager()
+    event = {"type": "pipeline_progress", "payload": {"progress": 42}}
+
+    manager._buffer_event("project-1", event)
+
+    first = manager.get_buffer("project-1")
+    second = manager.get_buffer("project-1")
+
+    assert first == [event]
+    assert second == [event]
+
+
+def test_websocket_buffer_replay_can_resume_from_last_seen_event_id() -> None:
+    manager = ConnectionManager()
+
+    manager._buffer_event("project-1", {"type": "pipeline_progress", "payload": {"progress": 25}})
+    manager._buffer_event("project-1", {"type": "pipeline_progress", "payload": {"progress": 50}})
+
+    replay = manager.get_buffer("project-1", last_event_id=1)
+
+    assert len(replay) == 1
+    assert replay[0]["payload"]["progress"] == 50
+    assert replay[0]["event_id"] == 2
+
+
+def test_completed_pipeline_clears_cached_context_and_flags(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    orchestrator = PipelineOrchestrator()
+    project_id = uuid4()
+    status = PipelineStatus(
+        current_phase=Phase.ASSEMBLY_EXPORT,
+        status="running",
+        started_at=datetime.now(UTC).isoformat(),
+    )
+    _wire_status_store(monkeypatch, orchestrator, status)
+
+    async def _noop_async(*_args, **_kwargs) -> None:
+        return None
+
+    class SuccessfulHandler:
+        async def execute(self, _project_id, _context):
+            return PhaseResult(
+                success=True,
+                phase=Phase.ASSEMBLY_EXPORT,
+                next_phase=None,
+            )
+
+        async def validate_input(self, _project_id) -> bool:
+            return True
+
+        def get_estimated_time(self, _project_id) -> int:
+            return 0
+
+    monkeypatch.setattr(
+        "app.pipeline.orchestrator.get_phase_handler",
+        lambda phase: SuccessfulHandler(),
+    )
+    monkeypatch.setattr(orchestrator, "_persist_project_documents", _noop_async)
+    monkeypatch.setattr(orchestrator, "_persist_phase_outputs", _noop_async)
+    monkeypatch.setattr(orchestrator, "_emit_generated_asset_events", _noop_async)
+    monkeypatch.setattr(orchestrator, "_emit_video_clip_events", _noop_async)
+    monkeypatch.setattr(orchestrator, "_emit_failed_shot_events", _noop_async)
+    monkeypatch.setattr(orchestrator, "_emit_cost_update", _noop_async)
+
+    orchestrator._context_store[project_id] = {"seed": "value"}
+
+    _run(
+        orchestrator._run_pipeline(
+            project_id,
+            {"pipeline_scope": status.scope.model_dump(mode="json")},
+            Phase.ASSEMBLY_EXPORT,
+        )
+    )
+
+    assert status.status == "completed"
+    assert project_id not in orchestrator._context_store
+    assert project_id not in orchestrator._paused
+    assert project_id not in orchestrator._cancelled

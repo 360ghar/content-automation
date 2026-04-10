@@ -35,10 +35,17 @@ class MadnisMediaException(Exception):  # noqa: N818
 
     def to_response(self, request_id: str | None = None) -> Dict[str, Any]:
         """Convert exception to standardized API response format."""
+        # Strip internal infrastructure details from client-facing response
+        internal_detail_keys = {"path", "bucket", "operation", "table"}
+        safe_details = (
+            {k: v for k, v in (self.details or {}).items() if k not in internal_detail_keys}
+            if self.details
+            else None
+        )
         response: Dict[str, Any] = {
             "code": self.error_code,
             "message": self.message,
-            "details": self.details or None,
+            "details": safe_details or None,
             "statusCode": self.status_code,
         }
         if request_id:
@@ -304,6 +311,62 @@ class DatabaseError(MadnisMediaException):
         super().__init__(message, details)
 
 
+class RepositoryError(DatabaseError):
+    """Raised when a repository operation fails."""
+
+    error_code = "REPOSITORY_ERROR"
+
+    def __init__(
+        self,
+        message: str = "Persistent storage operation failed",
+        *,
+        operation: Optional[str] = None,
+        table: Optional[str] = None,
+        details: Optional[Dict[str, Any]] = None,
+    ):
+        merged_details = dict(details or {})
+        if operation:
+            merged_details["operation"] = operation
+        if table:
+            merged_details["table"] = table
+        super().__init__(message=message, operation=operation)
+        self.details = merged_details
+
+
+class StorageError(MadnisMediaException):
+    """Raised when file storage operations fail."""
+
+    status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
+    error_code = "STORAGE_ERROR"
+
+    def __init__(
+        self,
+        message: str = "Storage operation failed",
+        *,
+        operation: Optional[str] = None,
+        bucket: Optional[str] = None,
+        path: Optional[str] = None,
+        details: Optional[Dict[str, Any]] = None,
+    ):
+        merged_details = dict(details or {})
+        if operation:
+            merged_details["operation"] = operation
+        if bucket:
+            merged_details["bucket"] = bucket
+        if path:
+            merged_details["path"] = path
+        super().__init__(message=message, details=merged_details)
+
+
+class StorageConfigurationError(StorageError):
+    """Raised when a required storage client or bucket is unavailable."""
+
+    error_code = "STORAGE_CONFIG_ERROR"
+
+    def __init__(self, message: str = "Storage backend is not configured correctly"):
+        super().__init__(message=message, operation="configure")
+
+
 # ============================================================================
 # RATE LIMIT ERRORS
 # ============================================================================
@@ -324,3 +387,76 @@ class RateLimitError(MadnisMediaException):
         if retry_after:
             details["retry_after_seconds"] = retry_after
         super().__init__(message, details)
+
+
+# ============================================================================
+# PIPELINE PHASE ERRORS
+# ============================================================================
+
+
+class PipelinePhaseError(MadnisMediaException):
+    """Base exception for pipeline phase failures with structured classification."""
+
+    status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
+    error_code = "PIPELINE_PHASE_ERROR"
+
+    def __init__(
+        self,
+        message: str = "Pipeline phase failed",
+        *,
+        phase: Optional[str] = None,
+        retriable: bool = False,
+        error_code: Optional[str] = None,
+        details: Optional[Dict[str, Any]] = None,
+    ):
+        self.phase = phase
+        self.retriable = retriable
+        merged_details = dict(details or {})
+        if phase:
+            merged_details["phase"] = phase
+        merged_details["retriable"] = retriable
+        super().__init__(message, merged_details, error_code)
+
+
+class IdeationError(PipelinePhaseError):
+    """Raised when the ideation phase fails."""
+
+    error_code = "IDEATION_ERROR"
+
+    def __init__(self, message: str = "Ideation failed", *, retriable: bool = True):
+        super().__init__(message, phase="ideation", retriable=retriable, error_code=self.error_code)
+
+
+class ScriptGenerationError(PipelinePhaseError):
+    """Raised when script generation fails."""
+
+    error_code = "SCRIPT_GENERATION_ERROR"
+
+    def __init__(self, message: str = "Script generation failed", *, retriable: bool = True):
+        super().__init__(
+            message, phase="script_generation", retriable=retriable, error_code=self.error_code
+        )
+
+
+class QCError(PipelinePhaseError):
+    """Raised when quality control fails."""
+
+    error_code = "QC_ERROR"
+
+    def __init__(self, message: str = "Quality check failed", *, retriable: bool = False):
+        super().__init__(message, phase="qc", retriable=retriable, error_code=self.error_code)
+
+
+class MediaGenerationError(PipelinePhaseError):
+    """Raised when media generation (frames, video, audio) fails."""
+
+    error_code = "MEDIA_GENERATION_ERROR"
+
+    def __init__(
+        self,
+        message: str = "Media generation failed",
+        *,
+        phase: Optional[str] = None,
+        retriable: bool = True,
+    ):
+        super().__init__(message, phase=phase, retriable=retriable, error_code=self.error_code)

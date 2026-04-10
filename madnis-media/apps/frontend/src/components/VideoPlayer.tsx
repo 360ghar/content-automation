@@ -2,6 +2,10 @@ import React, { useRef, useState, useEffect, useCallback } from 'react'
 import { Play, Pause, Volume2, VolumeX, Maximize, Minimize } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Spinner } from './ui/Spinner'
+import {
+  getVideoProgressPercent,
+  shouldCommitDisplayedTimeUpdate,
+} from './videoPlayerState'
 
 export interface VideoPlayerProps {
   src: string
@@ -37,6 +41,11 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const videoRef = useRef<HTMLVideoElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const progressRef = useRef<HTMLDivElement>(null)
+  const progressFillRef = useRef<HTMLDivElement>(null)
+  const latestCallbacksRef = useRef({ onEnded, onError })
+  const displayedTimeRef = useRef(0)
+  const durationRef = useRef(0)
+  const lastCommittedAtRef = useRef(0)
 
   const [isPlaying, setIsPlaying] = useState(false)
   const [isMuted, setIsMuted] = useState(muted)
@@ -50,26 +59,58 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const hideControlsTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
+    latestCallbacksRef.current = { onEnded, onError }
+  }, [onEnded, onError])
+
+  const syncProgressBar = useCallback((timeSeconds: number, totalDurationSeconds: number) => {
+    if (!progressFillRef.current) return
+    progressFillRef.current.style.width = `${getVideoProgressPercent(timeSeconds, totalDurationSeconds)}%`
+  }, [])
+
+  useEffect(() => {
     const video = videoRef.current
     if (!video) return
 
     const handleLoadedMetadata = () => {
+      durationRef.current = video.duration
+      displayedTimeRef.current = video.currentTime
+      lastCommittedAtRef.current = Date.now()
       setDuration(video.duration)
+      setCurrentTime(video.currentTime)
+      syncProgressBar(video.currentTime, video.duration)
       setIsLoading(false)
     }
 
     const handleTimeUpdate = () => {
-      setCurrentTime(video.currentTime)
+      const nextTime = video.currentTime
+      const totalDuration = durationRef.current || video.duration
+      const nowMs = Date.now()
+
+      syncProgressBar(nextTime, totalDuration)
+
+      if (
+        shouldCommitDisplayedTimeUpdate({
+          lastCommittedAtMs: lastCommittedAtRef.current,
+          nowMs,
+          previousTimeSeconds: displayedTimeRef.current,
+          nextTimeSeconds: nextTime,
+          durationSeconds: totalDuration,
+        })
+      ) {
+        displayedTimeRef.current = nextTime
+        lastCommittedAtRef.current = nowMs
+        setCurrentTime(nextTime)
+      }
     }
 
     const handleEnded = () => {
       setIsPlaying(false)
-      onEnded?.()
+      latestCallbacksRef.current.onEnded?.()
     }
 
     const handleError = () => {
       setIsLoading(false)
-      onError?.(new Error('Video failed to load'))
+      latestCallbacksRef.current.onError?.(new Error('Video failed to load'))
     }
 
     const handlePlay = () => setIsPlaying(true)
@@ -96,7 +137,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
       video.removeEventListener('waiting', handleWaiting)
       video.removeEventListener('canplay', handleCanPlay)
     }
-  }, [onEnded, onError])
+  }, [syncProgressBar])
 
   useEffect(() => {
     const handleFullscreenChange = () => {
@@ -162,8 +203,13 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     const rect = progress.getBoundingClientRect()
     const pos = (e.clientX - rect.left) / rect.width
-    video.currentTime = pos * duration
-  }, [duration])
+    const nextTime = pos * duration
+    video.currentTime = nextTime
+    displayedTimeRef.current = nextTime
+    lastCommittedAtRef.current = Date.now()
+    setCurrentTime(nextTime)
+    syncProgressBar(nextTime, duration)
+  }, [duration, syncProgressBar])
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     switch (e.key) {
@@ -196,8 +242,6 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const seconds = Math.floor(time % 60)
     return `${minutes}:${seconds.toString().padStart(2, '0')}`
   }
-
-  const progress = duration > 0 ? (currentTime / duration) * 100 : 0
 
   return (
     <div
@@ -254,8 +298,9 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
             onClick={handleProgressClick}
           >
             <div
+              ref={progressFillRef}
               className="h-full bg-primary-500 rounded-full relative"
-              style={{ width: `${progress}%` }}
+              style={{ width: '0%' }}
             >
               <div className="absolute right-0 top-1/2 -translate-y-1/2 w-3 h-3 bg-white rounded-full shadow-lg opacity-0 group-hover:opacity-100 transition-opacity" />
             </div>

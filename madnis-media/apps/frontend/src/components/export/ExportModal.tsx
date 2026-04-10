@@ -86,7 +86,14 @@ const ExportModal: React.FC<ExportModalProps> = ({
     if (!exportId) return
     try {
       const response = await exportService.downloadExport(exportId)
-      window.open(response.download_url, '_blank')
+      const anchor = document.createElement('a')
+      anchor.href = response.download_url
+      anchor.download = ''
+      anchor.target = '_blank'
+      anchor.rel = 'noopener noreferrer'
+      document.body.appendChild(anchor)
+      anchor.click()
+      document.body.removeChild(anchor)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to get download link')
     }

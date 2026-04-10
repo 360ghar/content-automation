@@ -1,14 +1,19 @@
 import { useState, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useProjects, useUsageStats, useCreateProject, useDeleteProject } from '../hooks'
+import { useQueryClient } from '@tanstack/react-query'
+import { useProjects, useUsageStats, useDeleteProject } from '../hooks'
+import { projectKeys } from '../hooks/useProjects'
 import { Tabs } from '../components/ui/Tabs'
 import { ProjectStatus } from '@madnis-media/shared'
+import { projectService } from '../services/projectService'
+import type { Project } from '../types'
 import {
   HeroSection,
   ProjectGrid,
   StorageInfo,
   NewProjectModal,
 } from '../components/dashboard'
+import { mergeProjectIntoCachedList } from './projectCreationState'
 
 const filterTabs = [
   { value: 'all', label: 'All' },
@@ -18,9 +23,9 @@ const filterTabs = [
 
 export function DashboardPage() {
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const { data: projects = [], isLoading } = useProjects()
   const { data: usageStats } = useUsageStats()
-  const createProjectMutation = useCreateProject()
   const deleteProjectMutation = useDeleteProject()
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [statusFilter, setStatusFilter] = useState<ProjectStatus | null>(null)
@@ -52,18 +57,19 @@ export function DashboardPage() {
   )
 
   const handleDuplicateProject = useCallback(
-    async (project: { name: string; description: string | null }) => {
+    async (project: { id: string }) => {
       try {
-        const newProject = await createProjectMutation.mutateAsync({
-          name: `${project.name} (Copy)`,
-          description: project.description || undefined,
-        })
+        const newProject = await projectService.duplicateProject(project.id)
+        queryClient.setQueryData<Project[]>(projectKeys.lists(), (existingProjects) =>
+          mergeProjectIntoCachedList(existingProjects, newProject)
+        )
+        queryClient.setQueryData(projectKeys.detail(newProject.id), newProject)
         navigate(`/project/${newProject.id}`)
       } catch (error) {
         console.error('Failed to duplicate project:', error)
       }
     },
-    [createProjectMutation, navigate]
+    [navigate, queryClient]
   )
 
   const handleTabChange = (value: string) => {

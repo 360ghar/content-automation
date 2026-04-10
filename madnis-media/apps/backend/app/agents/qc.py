@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -12,6 +13,7 @@ from pydantic_ai.providers.openai import OpenAIProvider
 from app.core.config import settings
 from app.models import ShotDefinition
 from app.services.ai_provider_service import get_ai_service
+from app.utils.logger import summarize_validation_errors
 
 logger = logging.getLogger(__name__)
 
@@ -77,13 +79,13 @@ class QCAgent:
             model,
             system_prompt=QC_SYSTEM_PROMPT,
             output_type=QCResult,
-            retries=2,
+            retries=3,
         )
         self.video_agent = Agent(
             model,
             system_prompt=QC_SYSTEM_PROMPT,
             output_type=QCResult,
-            retries=2,
+            retries=3,
         )
         self.consistency_agent = Agent(
             model,
@@ -99,10 +101,11 @@ class QCAgent:
         text_stream: bool = False,
         preview_formatter: PreviewFormatter | None = None,
     ) -> Any:
+        timeout = settings.AI_AGENT_QC_TIMEOUT
         if stream_handler is None:
             result = await asyncio.wait_for(
                 agent.run(prompt),
-                timeout=settings.AI_AGENT_CALL_TIMEOUT,
+                timeout=timeout,
             )
             return result.output
 
@@ -124,7 +127,7 @@ class QCAgent:
 
         return await asyncio.wait_for(
             _execute(),
-            timeout=settings.AI_AGENT_CALL_TIMEOUT,
+            timeout=timeout,
         )
 
     @staticmethod
@@ -157,7 +160,12 @@ class QCAgent:
 
         return "\n".join(lines) if lines else None
 
-    async def evaluate_asset(self, image_url: str, specification: dict[str, Any], stream_handler: StreamHandler | None = None) -> QCResult:
+    async def evaluate_asset(
+        self,
+        image_url: str,
+        specification: dict[str, Any],
+        stream_handler: StreamHandler | None = None,
+    ) -> QCResult:
         prompt = f"""Evaluate this generated asset against its specification.
 
 Image URL: {image_url}
@@ -186,16 +194,22 @@ Return a QCResult with:
                 preview_formatter=self._format_qc_preview,
             )
         except ValidationError as e:
-            for error in e.errors():
-                logger.error(
-                    "QC evaluate_asset validation error",
-                    extra={
-                        "field": ".".join(str(p) for p in error.get("loc", [])),
-                        "error_type": error.get("type"),
-                        "error_msg": error.get("msg"),
-                        "received": repr(error.get("input"))[:500],
-                    },
-                )
+            logger.error(
+                "qc.validation_failed",
+                extra={
+                    "stage": "evaluate_asset",
+                    **summarize_validation_errors(
+                        [
+                            {
+                                "field": ".".join(str(p) for p in error.get("loc", [])),
+                                "received": repr(error.get("input"))[:500],
+                                "expected": error.get("type"),
+                            }
+                            for error in e.errors()
+                        ]
+                    ),
+                },
+            )
             raise
         except Exception as e:
             logger.exception(
@@ -238,42 +252,88 @@ Respond with a JSON object containing:
 - issues: array of specific problems
 - suggestions: array of improvements"""
 
-        try:
-            response = await service.chat_with_vision(
-                prompt=prompt,
-                images=[image_url],
-                response_format={
-                    "type": "json_schema",
-                    "json_schema": {
-                        "name": "qc_result",
-                        "schema": QCResult.model_json_schema(),
-                    },
-                },
-            )
+        max_parse_retries = 2
+        last_parse_error: Exception | None = None
 
-            if response.text:
-                try:
-                    data = json.loads(response.text)
-                    return QCResult(**data)
-                except (json.JSONDecodeError, ValidationError) as e:
-                    logger.warning(
-                        "QC vision response parse failed",
-                        extra={
-                            "error": str(e),
-                            "response_preview": (response.text or "")[:200],
-                        },
+        for attempt in range(max_parse_retries + 1):
+            try:
+                current_prompt = prompt
+                if attempt > 0:
+                    current_prompt = (
+                        prompt
+                        + "\n\nIMPORTANT: Your previous response was not valid JSON. "
+                        "You MUST respond with ONLY a valid JSON object matching the schema above, "
+                        "with no additional text or explanation."
                     )
-        except Exception as e:
-            logger.warning(
-                "QC vision evaluation failed, falling back to text",
-                extra={"error_type": type(e).__name__, "error": str(e)},
-            )
 
-        # Fallback to text-based evaluation
-        return await self.evaluate_asset(image_url, specification)
+                response = await service.chat_with_vision(
+                    prompt=current_prompt,
+                    images=[image_url],
+                    response_format={
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": "qc_result",
+                            "schema": QCResult.model_json_schema(),
+                        },
+                    },
+                )
+
+                if response.text:
+                    try:
+                        data = json.loads(response.text)
+                        return QCResult(**data)
+                    except (json.JSONDecodeError, ValidationError) as e:
+                        last_parse_error = e
+                        logger.warning(
+                            "QC vision response parse failed (attempt %d/%d)",
+                            attempt + 1,
+                            max_parse_retries + 1,
+                            extra={
+                                "error": str(e),
+                                "response_preview": (response.text or "")[:200],
+                            },
+                        )
+                        if attempt < max_parse_retries:
+                            continue
+                        return QCResult(
+                            passed=False,
+                            score=0,
+                            issues=["QC evaluation failed - response parse error"],
+                            suggestions=["Manual review required"],
+                        )
+                else:
+                    return QCResult(
+                        passed=False,
+                        score=0,
+                        issues=["Empty QC response"],
+                        suggestions=[],
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "Vision QC failed, asset requires manual review", extra={"error": str(exc)}
+                )
+                return QCResult(
+                    passed=False,
+                    score=0,
+                    issues=["QC evaluation failed - vision service unavailable"],
+                    suggestions=["Manual review required - automated QC could not be completed"],
+                )
+
+        # Should not reach here, but fallback
+        return QCResult(
+            passed=False,
+            score=0,
+            issues=[
+                f"QC evaluation failed after retries: {last_parse_error or 'unknown error'}"
+            ],
+            suggestions=["Manual review required"],
+        )
 
     async def evaluate_video_clip(
-        self, video_url: str, shot_definition: ShotDefinition, stream_handler: StreamHandler | None = None
+        self,
+        video_url: str,
+        shot_definition: ShotDefinition,
+        stream_handler: StreamHandler | None = None,
     ) -> QCResult:
         prompt = f"""Evaluate this video clip against its shot definition.
 
@@ -312,16 +372,22 @@ Return a QCResult with:
                 preview_formatter=self._format_qc_preview,
             )
         except ValidationError as e:
-            for error in e.errors():
-                logger.error(
-                    "QC evaluate_video_clip validation error",
-                    extra={
-                        "field": ".".join(str(p) for p in error.get("loc", [])),
-                        "error_type": error.get("type"),
-                        "error_msg": error.get("msg"),
-                        "received": repr(error.get("input"))[:500],
-                    },
-                )
+            logger.error(
+                "qc.validation_failed",
+                extra={
+                    "stage": "evaluate_video_clip",
+                    **summarize_validation_errors(
+                        [
+                            {
+                                "field": ".".join(str(p) for p in error.get("loc", [])),
+                                "received": repr(error.get("input"))[:500],
+                                "expected": error.get("type"),
+                            }
+                            for error in e.errors()
+                        ]
+                    ),
+                },
+            )
             raise
         except Exception as e:
             logger.exception(
@@ -330,7 +396,9 @@ Return a QCResult with:
             )
             raise
 
-    async def check_character_consistency(self, reference_url: str, generated_url: str, stream_handler: StreamHandler | None = None) -> float:
+    async def check_character_consistency(
+        self, reference_url: str, generated_url: str, stream_handler: StreamHandler | None = None
+    ) -> float:
         prompt = f"""Compare these two images for character consistency.
 
 Reference Image: {reference_url}
@@ -368,16 +436,22 @@ Only return the numeric score."""
                 )
                 return 0.0
         except ValidationError as e:
-            for error in e.errors():
-                logger.error(
-                    "QC check_character_consistency validation error",
-                    extra={
-                        "field": ".".join(str(p) for p in error.get("loc", [])),
-                        "error_type": error.get("type"),
-                        "error_msg": error.get("msg"),
-                        "received": repr(error.get("input"))[:500],
-                    },
-                )
+            logger.error(
+                "qc.validation_failed",
+                extra={
+                    "stage": "check_character_consistency",
+                    **summarize_validation_errors(
+                        [
+                            {
+                                "field": ".".join(str(p) for p in error.get("loc", [])),
+                                "received": repr(error.get("input"))[:500],
+                                "expected": error.get("type"),
+                            }
+                            for error in e.errors()
+                        ]
+                    ),
+                },
+            )
             raise
         except Exception as e:
             logger.exception(
@@ -426,17 +500,22 @@ Return ONLY the numeric score (e.g., "0.85")."""
             )
 
             try:
-                return float((response.text or "").strip())
+                text = (response.text or "").strip()
+                # Use regex to extract the numeric score, ignoring conversational filler
+                match = re.search(r"\b(0(?:\.\d+)?|1(?:\.0+)?)\b", text)
+                if match:
+                    return float(match.group(1))
+                # Fallback: try the whole stripped text
+                return float(text)
             except (ValueError, TypeError) as e:
                 logger.warning(
                     "QC vision consistency score parse failed",
                     extra={"response": (response.text or "")[:100], "error": str(e)},
                 )
                 return 0.0
-        except Exception as e:
+        except Exception as exc:
             logger.warning(
-                "QC vision consistency check failed, falling back to text",
-                extra={"error_type": type(e).__name__, "error": str(e)},
+                "Vision QC failed, marking as degraded",
+                extra={"error": str(exc)},
             )
-            # Fall back to text-based evaluation
-            return await self.check_character_consistency(reference_url, generated_url)
+            return 0.0

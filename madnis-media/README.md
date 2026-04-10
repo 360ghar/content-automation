@@ -88,6 +88,26 @@ npm run dev:frontend # Frontend on http://localhost:5173
 docker-compose up --build
 ```
 
+## Project Creation Defaults
+
+New projects are created through a shared setup flow before generation starts. The backend currently supports these project-level generation settings on `POST /projects`:
+
+- `aspect_ratio`
+- `resolution`
+- `frame_rate`
+- `target_duration`
+- `target_stage`
+- `skip_audio`
+- `qc_required`
+- `require_approval`
+
+System defaults for `qc_required` and `require_approval` are controlled by backend env vars:
+
+- `PROJECT_DEFAULT_QC_REQUIRED`
+- `PROJECT_DEFAULT_REQUIRE_APPROVAL`
+
+The runtime still uses the global `QC_ENABLED` flag as a master capability switch, so effective QC only runs when both `QC_ENABLED` and per-project `qc_required` are true.
+
 ## Project Structure
 
 ```
@@ -126,10 +146,39 @@ madnis-media/
 | `npm run build` | Build frontend for production |
 | `npm run lint` | Run ESLint on frontend code |
 | `npm run test` | Run frontend tests |
+| `npm run harness:backend` | Run backend API, pipeline, and migration harness bundles |
+| `npm run harness:frontend` | Run frontend lint, typecheck, and boundary-state harness bundle |
+| `npm run harness:smoke` | Run persistent smoke checks when required env vars are present |
+| `npm run harness:changed -- <paths...>` | Select harness bundles from changed repo paths |
+| `npm run harness:drift` | Fail when `package.json`, `README.md`, `AGENTS.md`, or harness scenarios drift |
 | `npm run setup:backend` | Create Python venv and install dependencies |
 | `npm run supabase:start` | Start local Supabase instance |
 | `npm run supabase:stop` | Stop local Supabase instance |
 | `npm run supabase:migrate` | Apply database migrations |
+| `npm run db:migrate` | Apply migrations via the local repo-owned helper |
+| `npm run db:status` | Show migration status via the local repo-owned helper |
+| `npm run db:verify` | Run migration contract tests |
+
+## Harness Workflow
+
+Use the harness commands when you want one obvious entrypoint instead of rediscovering the repo:
+
+```bash
+# Full backend contract surface
+npm run harness:backend
+
+# Frontend lint, typecheck, and realtime boundary-state checks
+npm run harness:frontend
+
+# Path-driven selection for focused validation
+npm run harness:changed -- apps/backend/app/pipeline/orchestrator.py
+
+# Persistent smoke checks (requires live env vars)
+RUN_PERSISTENT_SMOKE=1 TEST_AUTH_TOKEN=... TEST_PROJECT_ID=... npm run harness:smoke
+
+# Repo-surface drift checks
+npm run harness:drift
+```
 
 ## API Documentation
 

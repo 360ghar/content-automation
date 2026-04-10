@@ -5,6 +5,7 @@ import { Card } from '../ui/Card'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { Copy, Check } from 'lucide-react'
+import { useClipboard } from '../../hooks/useClipboard'
 
 interface PromptsTabProps {
   prompts: Prompt[]
@@ -83,22 +84,26 @@ const PromptsTab: React.FC<PromptsTabProps> = ({
               </div>
               <div className="flex items-center gap-2">
                 <CopyPromptButton text={prompt.text} />
-                {prompt.editable !== false && (
+                {prompt.editable !== false && (onEdit || onRegenerate) && (
                   <>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => onEdit?.(prompt)}
-                    >
-                      Edit
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => onRegenerate?.(prompt)}
-                    >
-                      Regenerate
-                    </Button>
+                    {onEdit && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => onEdit(prompt)}
+                      >
+                        Edit
+                      </Button>
+                    )}
+                    {onRegenerate && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => onRegenerate(prompt)}
+                      >
+                        Regenerate
+                      </Button>
+                    )}
                   </>
                 )}
               </div>
@@ -110,6 +115,17 @@ const PromptsTab: React.FC<PromptsTabProps> = ({
             )}>
               {prompt.text}
             </p>
+
+            {prompt.negativePrompt && (
+              <details className="mb-3 rounded-lg border border-surface-200 px-3 py-2 dark:border-surface-700">
+                <summary className="cursor-pointer text-xs font-medium uppercase tracking-wide text-surface-500 dark:text-surface-400">
+                  Negative Prompt
+                </summary>
+                <p className="mt-2 whitespace-pre-wrap text-sm text-surface-600 dark:text-surface-300">
+                  {prompt.negativePrompt}
+                </p>
+              </details>
+            )}
 
             {prompt.references.length > 0 && (
               <div className="mb-3">
@@ -131,10 +147,23 @@ const PromptsTab: React.FC<PromptsTabProps> = ({
               </div>
             )}
 
+            {prompt.referencesRaw && Object.keys(prompt.referencesRaw).length > 0 && (
+              <details className="mb-3 rounded-lg border border-surface-200 px-3 py-2 dark:border-surface-700">
+                <summary className="cursor-pointer text-xs font-medium uppercase tracking-wide text-surface-500 dark:text-surface-400">
+                  Reference Payload
+                </summary>
+                <pre className="mt-2 overflow-x-auto whitespace-pre-wrap rounded-lg bg-surface-50 p-3 text-xs text-surface-600 dark:bg-surface-800 dark:text-surface-300">
+                  {JSON.stringify(prompt.referencesRaw, null, 2)}
+                </pre>
+              </details>
+            )}
+
             {prompt.params && Object.keys(prompt.params).length > 0 && (
-              <div>
-                <span className="text-xs text-surface-500 mb-1 block">Parameters</span>
-                <div className="flex flex-wrap gap-2">
+              <details className="rounded-lg border border-surface-200 px-3 py-2 dark:border-surface-700">
+                <summary className="cursor-pointer text-xs font-medium uppercase tracking-wide text-surface-500 dark:text-surface-400">
+                  Parameters
+                </summary>
+                <div className="mt-2 flex flex-wrap gap-2">
                   {Object.entries(prompt.params).map(([key, value]) => (
                     <span
                       key={key}
@@ -144,7 +173,7 @@ const PromptsTab: React.FC<PromptsTabProps> = ({
                     </span>
                   ))}
                 </div>
-              </div>
+              </details>
             )}
           </Card>
         ))}
@@ -158,23 +187,13 @@ interface CopyPromptButtonProps {
 }
 
 const CopyPromptButton: React.FC<CopyPromptButtonProps> = ({ text }) => {
-  const [copied, setCopied] = useState(false)
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(text)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    } catch {
-      console.error('Failed to copy prompt')
-    }
-  }
+  const { copy, copied } = useClipboard()
 
   return (
     <Button
       variant="ghost"
       size="sm"
-      onClick={handleCopy}
+      onClick={() => copy(text)}
       className="h-8 w-8 p-0"
       aria-label="Copy prompt"
     >

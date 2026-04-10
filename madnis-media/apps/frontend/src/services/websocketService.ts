@@ -1,10 +1,40 @@
-import { getStoredAuthToken } from './api'
+import { getStoredAuthToken } from './api.ts'
+
+interface ValidatedWebSocketMessage {
+  type: string
+  payload: Record<string, unknown>
+  event_id?: number
+  project_id?: string
+  timestamp?: string
+}
+
+function validateWebSocketMessage(raw: unknown): ValidatedWebSocketMessage | null {
+  if (typeof raw !== 'object' || raw === null) return null
+  const msg = raw as Record<string, unknown>
+  if (typeof msg.type !== 'string' || !msg.type) return null
+  const payload = (typeof msg.payload === 'object' && msg.payload !== null)
+    ? msg.payload as Record<string, unknown>
+    : {}
+  return {
+    type: msg.type,
+    payload,
+    event_id:
+      typeof msg.event_id === 'number'
+        ? msg.event_id
+        : typeof msg.event_id === 'string' && msg.event_id.trim() !== ''
+          ? Number(msg.event_id)
+          : undefined,
+    project_id: typeof msg.project_id === 'string' ? msg.project_id : undefined,
+    timestamp: typeof msg.timestamp === 'string' ? msg.timestamp : undefined,
+  }
+}
 
 type EventHandler = (data: unknown) => void
 
 interface WebSocketMessage {
   type: string
   payload: unknown
+  event_id?: number
   timestamp: string
 }
 
@@ -24,9 +54,12 @@ class WebSocketService {
   private heartbeatInterval: ReturnType<typeof setInterval> | null = null
   private manualDisconnect = false
   private connectionGeneration = 0
+  private lastEventIdByProject: Map<string, number> = new Map()
+  private seenEventIdsByProject: Map<string, { set: Set<number>; order: number[] }> = new Map()
+  private maxTrackedEventIds = 200
 
   constructor() {
-    const wsUrl = import.meta.env.VITE_WS_URL || 'ws://localhost:3000/ws'
+    const wsUrl = import.meta.env?.VITE_WS_URL || 'ws://localhost:3000/ws'
     this.url = wsUrl
   }
 
@@ -49,17 +82,26 @@ class WebSocketService {
       return
     }
 
-    const wsUrl = `${this.url}?project=${this.projectId}&token=${encodeURIComponent(token)}`
+    const wsUrl = new URL(this.url)
+    wsUrl.searchParams.set('project', this.projectId)
+    const lastEventId = this.lastEventIdByProject.get(this.projectId)
+    if (lastEventId !== undefined) {
+      wsUrl.searchParams.set('last_event_id', String(lastEventId))
+    }
 
     this.manualDisconnect = false
     this.connectionGeneration++
     const generation = this.connectionGeneration
 
     try {
-      this.ws = new WebSocket(wsUrl)
+      this.ws = new WebSocket(wsUrl.toString())
 
       this.ws.onopen = () => {
         if (generation !== this.connectionGeneration) return
+        // Send auth token as first message frame instead of URL parameter
+        if (this.ws?.readyState === WebSocket.OPEN) {
+          this.ws.send(JSON.stringify({ type: 'auth', token }))
+        }
         this.setStatus('connected')
         this.reconnectAttempts = 0
         this.startHeartbeat()
@@ -74,13 +116,21 @@ class WebSocketService {
           return
         }
 
-        if (!event.wasClean && this.reconnectAttempts < this.maxReconnectAttempts) {
+        if (!event.wasClean) {
+          if (this.reconnectAttempts >= this.maxReconnectAttempts) {
+            this.setStatus('error')
+            return  // stop trying
+          }
           this.reconnectAttempts++
+          const delay = Math.min(
+            this.reconnectDelay * Math.pow(2, this.reconnectAttempts - 1) + Math.random() * 1000,
+            30000  // max 30 seconds
+          )
           this.reconnectTimeout = setTimeout(() => {
             if (generation === this.connectionGeneration) {
               this.connectInternal()
             }
-          }, this.reconnectDelay * this.reconnectAttempts)
+          }, delay)
         }
       }
 
@@ -92,21 +142,18 @@ class WebSocketService {
       this.ws.onmessage = (event) => {
         if (generation !== this.connectionGeneration) return
         try {
-          const parsed = JSON.parse(event.data) as Record<string, unknown>
-          const message: WebSocketMessage = {
-            type: String(parsed.type || 'unknown'),
-            payload:
-              parsed.payload !== undefined
-                ? parsed.payload
-                : Object.fromEntries(
-                    Object.entries(parsed).filter(([key]) => key !== 'type' && key !== 'timestamp')
-                  ),
-            timestamp:
-              typeof parsed.timestamp === 'string'
-                ? parsed.timestamp
-                : new Date().toISOString(),
+          const raw = JSON.parse(event.data)
+          const message = validateWebSocketMessage(raw)
+          if (!message) {
+            console.warn('[WS] Invalid message received, skipping:', raw)
+            return
           }
-          this.handleMessage(message)
+          this.handleMessage({
+            type: message.type,
+            payload: message.payload,
+            event_id: message.event_id,
+            timestamp: message.timestamp || new Date().toISOString(),
+          })
         } catch {
           // ignore parse errors
         }
@@ -133,6 +180,30 @@ class WebSocketService {
   }
 
   private handleMessage(message: WebSocketMessage): void {
+    if (this.projectId && typeof message.event_id === 'number' && Number.isFinite(message.event_id)) {
+      let seen = this.seenEventIdsByProject.get(this.projectId)
+      if (!seen) {
+        seen = { set: new Set(), order: [] }
+        this.seenEventIdsByProject.set(this.projectId, seen)
+      }
+      if (seen.set.has(message.event_id)) {
+        return
+      }
+
+      seen.set.add(message.event_id)
+      seen.order.push(message.event_id)
+      if (seen.order.length > this.maxTrackedEventIds) {
+        const evicted = seen.order.splice(0, seen.order.length - this.maxTrackedEventIds)
+        for (const id of evicted) {
+          seen.set.delete(id)
+        }
+      }
+      this.lastEventIdByProject.set(
+        this.projectId,
+        Math.max(this.lastEventIdByProject.get(this.projectId) || 0, message.event_id)
+      )
+    }
+
     const handlers = this.subscriptions.get(message.type)
     if (handlers) {
       handlers.forEach(handler => handler(message.payload))
@@ -155,6 +226,8 @@ class WebSocketService {
     if (!sameProject) {
       this.disconnect()
       this.projectId = projectId
+      this.lastEventIdByProject.delete(projectId)
+      this.seenEventIdsByProject.delete(projectId)
     } else {
       this.projectId = projectId
     }
@@ -176,8 +249,19 @@ class WebSocketService {
       this.ws = null
     }
 
+    this.reconnectAttempts = 0
     this.connectionGeneration++
+    if (this.projectId) {
+      this.lastEventIdByProject.delete(this.projectId)
+      this.seenEventIdsByProject.delete(this.projectId)
+    }
+    this.projectId = null
+    this.removeAllHandlers()
     this.setStatus('disconnected')
+  }
+
+  removeAllHandlers(): void {
+    this.subscriptions.clear()
   }
 
   subscribe(eventType: string, callback: EventHandler): () => void {
@@ -254,6 +338,13 @@ class WebSocketService {
         }
       })
     })
+  }
+
+  resetForTests(): void {
+    this.disconnect()
+    this.lastEventIdByProject.clear()
+    this.seenEventIdsByProject.clear()
+    this.statusListeners.clear()
   }
 }
 

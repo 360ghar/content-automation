@@ -2,6 +2,62 @@
 
 Guidelines for AI agents working in this repository.
 
+## Repo Map
+
+Use this file as the single agent-facing map for the repo. Start here, then jump directly to the source of truth you need.
+
+### Source Of Truth
+
+| Area | Path | Notes |
+|------|------|-------|
+| Backend API + contracts | `madnis-media/apps/backend/app/api/` | Route and payload behavior lives here; validate with `apps/backend/tests/test_api_contracts.py` and `apps/backend/tests/test_api_end_to_end.py`. |
+| Pipeline orchestration | `madnis-media/apps/backend/app/pipeline/` | Checkpoint, resume, phase boundaries, and orchestration state live here; validate with `test_pipeline_orchestrator.py`, `test_pipeline_optimization_contracts.py`, and `test_pipeline_e2e.py`. |
+| Agent services | `madnis-media/apps/backend/app/agents/` and `madnis-media/apps/backend/app/services/` | Ideation, QC, script, and media services often affect API and pipeline contract suites together. |
+| Frontend realtime state | `madnis-media/apps/frontend/src/hooks/`, `madnis-media/apps/frontend/src/pages/`, `madnis-media/apps/frontend/src/project-workspace/` | Realtime reducers and workspace state are guarded by `pipelineRealtimeState.test.ts`, `pipelineDashboardState.test.ts`, `state.test.ts`, `websocketService.test.ts`, and `projectSetupFormState.test.ts`. |
+| Shared types | `madnis-media/packages/shared/src/` | Changes here can impact both backend contracts and frontend boundary-state handling. |
+| Supabase schema | `madnis-media/supabase/migrations/` | Migration chain is the schema source of truth; backend migration contract tests protect it. |
+| Manual reset | `madnis-media/supabase/manual/reset_database.sql` | Manual-only reset, never part of the normal migration chain. |
+
+### Change Routing
+
+If you changed a subsystem, run the matching harness first:
+
+| If you changed... | Run... |
+|-------------------|--------|
+| `madnis-media/apps/frontend/` | `npm run harness:frontend` |
+| `madnis-media/apps/backend/app/pipeline/` or `madnis-media/apps/backend/app/agents/` | `npm run harness:backend` |
+| `madnis-media/apps/backend/app/api/`, `db/`, `models/`, `schemas/`, or service payload logic | `npm run harness:backend` |
+| `madnis-media/packages/shared/` | `npm run harness:changed -- packages/shared/src/...` |
+| `madnis-media/supabase/migrations/` or `madnis-media/supabase/manual/` | `npm run harness:changed -- supabase/migrations/...` and `npm run db:verify` |
+| Mixed changes or uncertain blast radius | `npm run harness:changed -- <paths...>` followed by any missing targeted suite |
+
+Project creation contract changes need extra care:
+- If you touch `POST /projects`, `PATCH /projects`, `/projects/default-config`, or `/projects/{id}/duplicate`, verify both backend contract coverage and the frontend create-flow consumers.
+- Per-project generation policy lives in `projects.user_preferences`, but the API boundary should expose typed config, not raw preference bags.
+- Keep `GET /projects` lean unless the dashboard explicitly requires a heavier row contract.
+
+### Pipeline Notes That Matter For Agents
+
+- The runtime is a monolith FastAPI server. There is no worker queue or separate orchestration service.
+- Pipeline checkpoint and resume behavior is orchestrator-owned in `madnis-media/apps/backend/app/pipeline/orchestrator.py`.
+- Realtime status contracts are consumed by the frontend workspace and realtime reducers; backend changes that rename or reshape events need both backend contract coverage and frontend boundary-state coverage.
+- Persistent smoke tests live in `madnis-media/apps/backend/tests/test_persistent_contracts.py` and only run when `RUN_PERSISTENT_SMOKE=1`, `TEST_AUTH_TOKEN`, and `TEST_PROJECT_ID` are present. Some reset-password checks also use `TEST_RESET_EMAIL` and `TEST_RESET_TOKEN`.
+
+### Repo Invariants
+
+- Keep helper scripts repo-local under `madnis-media/scripts/`. Do not add parent-relative `../scripts/...` references.
+- `AGENTS.md`, `madnis-media/README.md`, and `madnis-media/package.json` are expected to stay in sync with the harness surface. Validate with `npm run harness:drift`.
+- The active migration chain is `001_core_schema.sql` through `008_enum_and_constraint_fixes.sql`. `supabase/manual/reset_database.sql` is an out-of-band reset script, not a chain migration.
+- Backend contract protection is anchored by `test_api_contracts.py`, `test_prd_gap_contracts.py`, `test_pipeline_orchestrator.py`, `test_pipeline_optimization_contracts.py`, `test_pipeline_e2e.py`, and `test_migration_contracts.py`.
+- Frontend boundary-state protection is anchored by `pipelineRealtimeState.test.ts`, `pipelineDashboardState.test.ts`, `project-workspace/state.test.ts`, `projectDetailsService.test.ts`, `api.test.ts`, `authService.test.ts`, `websocketService.test.ts`, and `projectSetupFormState.test.ts`.
+
+### Weekly Harness Gardening
+
+- Remove stale command references from `AGENTS.md`, `madnis-media/README.md`, and `madnis-media/package.json`.
+- Keep `madnis-media/scripts/harness/scenarios.json` limited to real, high-signal bundles.
+- Promote any recurring regression into an existing named harness scenario before adding ad hoc instructions.
+- Improve failure output when a check is correct but unclear about what broke or which follow-up command to run.
+
 ## Project Overview
 
 Madnis Media is an AI-powered video generation platform with a Python FastAPI backend and React TypeScript frontend.
@@ -14,12 +70,17 @@ madnis-media/
 ├── packages/
 │   └── shared/            # Shared TypeScript types
 └── supabase/              # Database migrations (source of truth)
+    ├── manual/
+    │   └── reset_database.sql         # Complete schema reset (manual only)
     └── migrations/
-        ├── (manual) ../manual/000_drop_and_recreate.sql  # Complete schema reset
-        ├── 001_initial_schema.sql     # Core tables
+        ├── 001_core_schema.sql        # Core tables, ENUMs, helper functions
         ├── 002_billing_schema.sql     # Billing/subscriptions
-        ├── 003_backend_persistence_alignment.sql  # Exports
-        └── 004_schema_compatibility_bridge.sql    # Compatibility columns
+        ├── 003_media_schema.sql       # Exports, pipeline prompts, locks
+        ├── 004_audit_schema.sql       # Audit tables and functions
+        ├── 005_security_policies.sql  # RLS policies and grants
+        ├── 006_storage_setup.sql      # Storage bucket setup
+        ├── 007_schema_hardening.sql   # FK constraints, RLS policies, UNIQUE constraints
+        └── 008_enum_and_constraint_fixes.sql  # Enum fixes, invoice/progress CHECK constraints
 ```
 
 ## Build Commands
@@ -82,11 +143,15 @@ supabase migration list
 # In Supabase SQL Editor, run: \i supabase/manual/000_drop_and_recreate.sql
 ```
 
-**Required Migrations (all 4):**
-1. `001_initial_schema.sql` - Core tables (users, projects, shots, assets, etc.)
+**Active Migration Chain:**
+1. `001_core_schema.sql` - Core tables (users, projects, shots, assets, etc.), ENUMs, helper functions
 2. `002_billing_schema.sql` - Billing tables (subscriptions, invoices, payment methods)
-3. `003_backend_persistence_alignment.sql` - Exports table
-4. `004_schema_compatibility_bridge.sql` - Compatibility columns (owner_id, name)
+3. `003_media_schema.sql` - Exports table, pipeline prompts, pipeline locks
+4. `004_audit_schema.sql` - Audit tables (generation_attempts, pipeline_audit_log, prompt_versions, etc.)
+5. `005_security_policies.sql` - All RLS policies and role grants (consolidated)
+6. `006_storage_setup.sql` - Storage bucket and policies
+7. `007_schema_hardening.sql` - FK constraints, RLS policies, UNIQUE constraints
+8. `008_enum_and_constraint_fixes.sql` - Enum fixes, invoice/progress CHECK constraints
 
 ### Frontend (TypeScript/React)
 ```bash

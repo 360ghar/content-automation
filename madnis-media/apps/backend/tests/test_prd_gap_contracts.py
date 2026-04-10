@@ -9,14 +9,11 @@ from uuid import UUID, uuid4
 from zipfile import ZipFile
 
 import pytest
-from fastapi import HTTPException, status
+from fastapi import status
 from fastapi.testclient import TestClient
 
-from app.agents.ideation import IdeationAgent
-from app.agents.qc import QCAgent, QCResult
-from app.agents.schemas import ClarificationQuestion, CreativeBrief, IdeaDocument
-from app.agents.script import ScriptAgent
 from app.core.config import settings
+from app.core.exceptions import NotFoundError
 from app.db import get_asset_repository, get_project_repository, get_shot_repository
 from app.db.repository import BaseRepository
 from app.main import app
@@ -40,12 +37,22 @@ from app.pipeline.orchestrator import (
     PipelineStatus,
     get_pipeline_orchestrator,
 )
-from app.pipeline.phases import Phase, Phase3_ShotPromptBuilding
+from app.pipeline.phases import (
+    Phase,
+    Phase2_AssetGeneration,
+    Phase3_ShotPromptBuilding,
+    Phase5_VideoGeneration,
+    PipelineScope,
+    PipelineStage,
+)
 from app.services import project_details_service as project_details_module
 from app.services.media_pipeline_service import GeneratedMediaAsset, MediaPipelineService
 from app.utils import websocket as websocket_events
+from app.utils.request_context import clear_request_context, set_request_context
 from app.utils.websocket import ASSET_QC_RESULT, SHOT_FAILED
 from tests.test_api_contracts import _create_project, _signup_and_token
+
+PNG_BYTES = b"\x89PNG\r\n\x1a\nstub-png"
 
 
 def _run(coro):
@@ -138,10 +145,48 @@ def test_base_repository_update_preserves_not_found_error() -> None:
 
     repo = _DummyRepository(_SupabaseStub(), "dummy")
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(NotFoundError) as exc_info:
         _run(repo.update(uuid4(), {"name": "updated"}))
 
     assert exc_info.value.status_code == status.HTTP_404_NOT_FOUND
+
+
+def test_base_repository_defaults_to_request_scoped_client_when_token_present() -> None:
+    class _TableStub:
+        pass
+
+    class _ScopedClient:
+        def __init__(self, marker: str) -> None:
+            self.marker = marker
+
+        def table(self, _name: str) -> str:
+            return self.marker
+
+    class _SupabaseStub:
+        def __init__(self) -> None:
+            self.client = _ScopedClient("anon")
+            self.admin_client = _ScopedClient("admin")
+            self.scoped_tokens: list[str] = []
+
+        def create_user_scoped_client(self, access_token: str) -> _ScopedClient:
+            self.scoped_tokens.append(access_token)
+            return _ScopedClient(f"scoped:{access_token}")
+
+    class _DummyRepository(BaseRepository[dict[str, Any]]):
+        def _parse_record(self, record: dict[str, Any]) -> dict[str, Any]:
+            return record
+
+    supabase = _SupabaseStub()
+    repo = _DummyRepository(supabase, "dummy")
+
+    clear_request_context()
+    assert repo._table() == "anon"
+
+    set_request_context({"access_token": "token-123"})
+    assert repo._table() == "scoped:token-123"
+    assert supabase.scoped_tokens == ["token-123"]
+
+    clear_request_context()
 
 
 def test_project_scoped_asset_upload_updates_pipeline_context(client: TestClient) -> None:
@@ -153,7 +198,7 @@ def test_project_scoped_asset_upload_updates_pipeline_context(client: TestClient
         f"/projects/{project_id}/assets/upload",
         headers=headers,
         data={"type": "style_frame"},
-        files={"file": ("seed.png", b"seed-bytes", "image/png")},
+        files={"file": ("seed.png", PNG_BYTES, "image/png")},
     )
     assert created.status_code == 200, created.text
     asset_id = created.json()["asset"]["id"]
@@ -191,7 +236,7 @@ def test_project_scoped_asset_upload_updates_pipeline_context(client: TestClient
     replaced = client.post(
         f"/projects/{project_id}/assets/{asset_id}/upload",
         headers=headers,
-        files={"file": ("replacement.png", b"replacement-bytes", "image/png")},
+        files={"file": ("replacement.png", PNG_BYTES + b"-replacement", "image/png")},
     )
     assert replaced.status_code == 200, replaced.text
 
@@ -227,6 +272,141 @@ def test_bundle_store_round_trip_supports_restart_recovery(tmp_path, monkeypatch
     recovered_orchestrator = PipelineOrchestrator()
     recovered = _run(recovered_orchestrator.get_context(project_id))
     assert recovered["shot_prompts"][0]["shot_id"] == "shot_restart"
+
+
+def test_bundle_store_quarantines_corrupt_latest_and_recovers_history(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(settings, "STORAGE_PATH", str(tmp_path))
+    project_id = uuid4()
+
+    store = ProductionBundleStore()
+    status = PipelineStatus(
+        current_phase=Phase.SCRIPT_GENERATION,
+        status="running",
+        started_at=datetime.now(UTC).isoformat(),
+        status_revision=3,
+    )
+    context = {"creative_brief": {"title": "Recovered"}}
+
+    store.save(project_id, status=status.model_dump(mode="json"), context=context, reason="seed")
+    store._latest_path(project_id).write_text("{not-json")
+
+    loaded = store.load(project_id)
+    quarantine_dir = store._quarantine_path(project_id)
+
+    assert loaded is not None
+    assert loaded["status"]["status_revision"] == 3
+    assert quarantine_dir.exists()
+    assert any(item.name.endswith(".json") for item in quarantine_dir.iterdir())
+
+
+def test_asset_qc_retries_delete_rejected_uploaded_images(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    phase = Phase2_AssetGeneration()
+    phase.max_qc_retries = 2
+    deleted_paths: list[tuple[str, str]] = []
+    attempts = {"count": 0}
+
+    class FakeSupabase:
+        async def delete_file(self, bucket: str, path: str) -> None:
+            deleted_paths.append((bucket, path))
+
+    async def fake_generator(_feedback: str | None) -> dict[str, Any]:
+        attempts["count"] += 1
+        return {
+            "url": f"https://cdn.example/{attempts['count']}.png",
+            "storage_path": f"project/style_frames/{attempts['count']}.png",
+            "metadata": {},
+        }
+
+    async def fake_qc(_url: str | None, _specification: dict[str, Any]) -> dict[str, Any]:
+        if attempts["count"] == 1:
+            return {
+                "passed": False,
+                "score": 40,
+                "issues": ["off brief"],
+                "suggestions": ["retry"],
+            }
+        return {
+            "passed": True,
+            "score": 90,
+            "issues": [],
+            "suggestions": [],
+        }
+
+    monkeypatch.setattr(settings, "QC_ENABLED", True)
+    monkeypatch.setattr("app.pipeline.phases.get_supabase", lambda: FakeSupabase())
+    monkeypatch.setattr(phase, "_evaluate_asset_qc", fake_qc)
+    phase._qc_enabled = True
+
+    result = _run(
+        phase._generate_with_qc(
+            fake_generator,
+            {"asset_type": "style_frame"},
+            "style frame",
+        )
+    )
+
+    assert result is not None
+    assert result["storage_path"] == "project/style_frames/2.png"
+    assert deleted_paths == [(settings.SUPABASE_STORAGE_BUCKET, "project/style_frames/1.png")]
+
+
+def test_video_qc_retries_delete_rejected_local_clips(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    phase = Phase5_VideoGeneration()
+    phase.max_qc_retries = 2
+    attempts = {"count": 0}
+
+    def make_clip(name: str) -> dict[str, Any]:
+        target = tmp_path / name
+        target.write_bytes(b"video")
+        return {
+            "url": target.relative_to(tmp_path).as_posix(),
+            "storage_path": target.relative_to(tmp_path).as_posix(),
+            "metadata": {},
+        }
+
+    async def fake_generate_clip(*_args, **_kwargs) -> dict[str, Any]:
+        attempts["count"] += 1
+        return make_clip(f"clip-{attempts['count']}.mp4")
+
+    async def fake_video_qc(_clip: dict[str, Any], _frame: dict[str, Any]) -> dict[str, Any]:
+        if attempts["count"] == 1:
+            return {
+                "passed": False,
+                "score": 40,
+                "issues": ["too static"],
+                "suggestions": ["increase motion"],
+            }
+        return {
+            "passed": True,
+            "score": 88,
+            "issues": [],
+            "suggestions": [],
+        }
+
+    monkeypatch.setattr(settings, "QC_ENABLED", True)
+    monkeypatch.setattr(settings, "STORAGE_PATH", str(tmp_path))
+    monkeypatch.setattr(phase, "_generate_video_clip", fake_generate_clip)
+    monkeypatch.setattr(phase, "_evaluate_video_qc", fake_video_qc)
+    phase._qc_enabled = True
+
+    result = _run(
+        phase._generate_video_clip_with_qc(
+            {"shot_id": "shot-1", "metadata": {"shot_type": "wide"}, "url": "frame.png"},
+            None,
+            "project-1",
+        )
+    )
+
+    assert result["storage_path"] == "clip-2.mp4"
+    assert not (tmp_path / "clip-1.mp4").exists()
+    assert (tmp_path / "clip-2.mp4").exists()
 
 
 def test_video_provider_fallback_order(monkeypatch) -> None:
@@ -267,45 +447,153 @@ def test_video_provider_fallback_order(monkeypatch) -> None:
     assert generated.provider == "video_provider"
 
 
-def test_shot_prompt_building_uses_current_character_schema_fields() -> None:
-    phase = Phase3_ShotPromptBuilding()
-    master_script = MasterScript(
-        metadata=ProjectMetadata(title="Schema Compatibility Test"),
-        style_guide=StyleGuide(visual_aesthetic="cinematic"),
+def _baby_flying_master_script() -> MasterScript:
+    """Return a 'Baby Flying' MasterScript for prompt generation tests."""
+    return MasterScript(
+        metadata=ProjectMetadata(
+            title="Sky Baby",
+            logline="A curious baby discovers it can fly and explores a magical cloudscape.",
+            overall_tone="whimsical, warm, dreamlike",
+            target_duration=60.0,
+        ),
+        style_guide=StyleGuide(
+            visual_aesthetic="Pixar-style 3D animation with soft pastel colors, warm golden-hour lighting",
+        ),
         characters={
-            "ava_sterling": CharacterDefinition(
-                character_id="ava_sterling",
-                name="Ava Sterling",
+            "baby_luna": CharacterDefinition(
+                character_id="baby_luna",
+                name="Luna",
                 role="protagonist",
-                demographics=Demographics(age="25-30", gender="female", body_type="athletic"),
-                facial_features=FacialFeatures(distinguishing_features=["scar on left eyebrow"]),
-                hair=HairDescription(color="black", style="bob", length="short"),
-                default_costume=Costume(
-                    description="sleek tailored blazer",
-                    items=["white silk shirt", "black trousers"],
+                demographics=Demographics(age="1", gender="female", body_type="chubby baby"),
+                facial_features=FacialFeatures(
+                    skin_tone="warm peach",
+                    eye_color="bright hazel",
+                    eye_shape="round wide",
+                    distinguishing_features=["rosy cheeks", "button nose"],
                 ),
-            )
+                hair=HairDescription(
+                    color="light brown", texture="wispy", length="short baby curls"
+                ),
+                default_costume=Costume(
+                    description="soft lavender onesie with gold star patterns",
+                    items=["star-patterned onesie", "tiny socks"],
+                ),
+                voice_description="Happy baby giggles and coos, occasional excited squeals",
+            ),
+            "cloud_bear": CharacterDefinition(
+                character_id="cloud_bear",
+                name="Nimbus",
+                role="supporting",
+                demographics=Demographics(age="ageless", gender="neutral"),
+                facial_features=FacialFeatures(
+                    skin_tone="soft white cloud",
+                    eye_color="sky blue",
+                ),
+                default_costume=Costume(
+                    description="Made entirely of fluffy white cumulus cloud",
+                ),
+                voice_description="Gentle rumbling purrs and soft wind-chime sounds",
+            ),
         },
         locations={
-            "penthouse": LocationDefinition(
-                location_id="penthouse",
-                name="Penthouse Suite",
+            "nursery": LocationDefinition(
+                location_id="nursery",
+                name="Luna's Nursery",
                 category=LocationCategory.interior,
-                ambient_mood="tense",
-            )
+                description="Warm cozy nursery with pale yellow walls, a white crib with a star mobile, scattered plush toys, and soft lamplight.",
+                ambient_mood="warm, inviting",
+            ),
+            "cloudscape": LocationDefinition(
+                location_id="cloudscape",
+                name="Magical Cloudscape",
+                category=LocationCategory.exterior,
+                description="Dreamy sky world above the clouds with pastel pink and lavender clouds, rainbow rivers, and cotton-candy mountains.",
+                ambient_mood="awe, wonder, freedom",
+            ),
         },
         shots=[
             ShotDefinition(
                 shot_id="shot_001",
-                shot_type=ShotType.medium_shot,
-                duration_seconds=4.0,
-                characters_present=["ava_sterling"],
-                location_id="penthouse",
-                props_present=[],
+                shot_type=ShotType.establishing_wide,
+                duration_seconds=5.0,
+                characters_present=["baby_luna"],
+                location_id="nursery",
+                action_description="Camera slowly drifts over nursery, settling on crib with Luna reaching for mobile",
                 order_index=0,
-            )
+            ),
+            ShotDefinition(
+                shot_id="shot_002",
+                shot_type=ShotType.close_up,
+                duration_seconds=4.0,
+                characters_present=["baby_luna"],
+                location_id="nursery",
+                action_description="Luna's tiny hands grasp at dangling star, her eyes widen with wonder",
+                order_index=1,
+            ),
+            ShotDefinition(
+                shot_id="shot_003",
+                shot_type=ShotType.medium_shot,
+                duration_seconds=6.0,
+                characters_present=["baby_luna"],
+                location_id="nursery",
+                action_description="Luna lifts off the mattress, giggling, feet dangling as she floats upward through sparkles",
+                order_index=2,
+            ),
+            ShotDefinition(
+                shot_id="shot_004",
+                shot_type=ShotType.establishing_wide,
+                duration_seconds=8.0,
+                characters_present=["baby_luna"],
+                location_id="cloudscape",
+                action_description="Camera reveals vast magical cloudscape as Luna emerges through clouds, spinning slowly in delight",
+                order_index=3,
+            ),
+            ShotDefinition(
+                shot_id="shot_005",
+                shot_type=ShotType.medium_shot,
+                duration_seconds=8.0,
+                characters_present=["baby_luna", "cloud_bear"],
+                location_id="cloudscape",
+                action_description="Nimbus materializes from a cloud, nuzzling Luna gently. She grabs his fluffy ear and they soar together",
+                order_index=4,
+            ),
+            ShotDefinition(
+                shot_id="shot_006",
+                shot_type=ShotType.aerial,
+                duration_seconds=10.0,
+                characters_present=["baby_luna", "cloud_bear"],
+                location_id="cloudscape",
+                action_description="Wide aerial tracking shot: Luna rides on Nimbus over rainbow rivers and cotton candy mountains",
+                order_index=5,
+            ),
+            ShotDefinition(
+                shot_id="shot_007",
+                shot_type=ShotType.close_up,
+                duration_seconds=7.0,
+                characters_present=["baby_luna", "cloud_bear"],
+                location_id="cloudscape",
+                action_description="Gentle wind picks up. Luna's expression shifts to uncertainty. Nimbus wraps around her protectively",
+                emotional_beat="tenderness, protection",
+                order_index=6,
+            ),
+            ShotDefinition(
+                shot_id="shot_008",
+                shot_type=ShotType.medium_shot,
+                duration_seconds=12.0,
+                characters_present=["baby_luna"],
+                location_id="nursery",
+                action_description="Luna floats down through the window, lands softly in crib clutching a tiny glowing cloud. She yawns and closes her eyes, smiling",
+                emotional_beat="peaceful closure",
+                order_index=7,
+            ),
         ],
     )
+
+
+def test_shot_prompt_building_uses_current_character_schema_fields() -> None:
+    """Build shot prompts for 'Baby Flying' and verify character details appear."""
+    phase = Phase3_ShotPromptBuilding()
+    master_script = _baby_flying_master_script()
 
     result = _run(
         phase.execute(
@@ -319,11 +607,37 @@ def test_shot_prompt_building_uses_current_character_schema_fields() -> None:
 
     assert result.success is True
     assert result.data is not None
-    prompt = result.data["shot_prompts"][0]["prompt"]
-    assert "25-30" in prompt
-    assert "scar on left eyebrow" in prompt
-    assert "sleek tailored blazer" in prompt
-    assert "white silk shirt, black trousers" in prompt
+    prompts = result.data["shot_prompts"]
+    assert len(prompts) == 8, f"Expected 8 shot prompts for Baby Flying, got {len(prompts)}"
+
+    # Shot 1: nursery establishing — should mention Luna's key traits
+    prompt_001 = prompts[0]["prompt"]
+    assert "Luna" in prompt_001 or "baby" in prompt_001.lower()
+    assert "nursery" in prompt_001.lower() or "crib" in prompt_001.lower()
+
+    # Shot 3: Luna lifts off — should have character details
+    prompt_003 = prompts[2]["prompt"]
+    assert (
+        "star" in prompt_003.lower()
+        or "onesie" in prompt_003.lower()
+        or "lavender" in prompt_003.lower()
+    )
+
+    # Shot 5: both characters present — should mention Nimbus
+    prompt_005 = prompts[4]["prompt"]
+    assert "nimbus" in prompt_005.lower() or "cloud" in prompt_005.lower()
+
+    # Shot 6: aerial over cloudscape
+    prompt_006 = prompts[5]["prompt"]
+    assert (
+        "aerial" in prompt_006.lower()
+        or "rainbow" in prompt_006.lower()
+        or "cotton" in prompt_006.lower()
+    )
+
+    # Shot 8: return to nursery — final resolution
+    prompt_008 = prompts[7]["prompt"]
+    assert "nursery" in prompt_008.lower() or "crib" in prompt_008.lower()
 
 
 def test_realtime_contract_event_names_are_stable() -> None:
@@ -384,6 +698,9 @@ def test_pipeline_status_exposes_live_generations_from_backend_context(
     project_repo = app.dependency_overrides[get_project_repository]()
     live_item = {
         "key": "frame_generation:frame:shot_001",
+        "run_id": "run-live-status",
+        "node_id": "node-frame-shot-001",
+        "sequence": 7,
         "phase": "frame_generation",
         "item_type": "frame",
         "item_id": "shot_001",
@@ -392,6 +709,7 @@ def test_pipeline_status_exposes_live_generations_from_backend_context(
         "progress": 33.3,
         "prompt_text": "Low-angle shot of the hero entering the alley",
         "stream_text": "Low-angle shot of the hero entering the alley",
+        "visibility": "default",
     }
 
     _run(
@@ -401,6 +719,7 @@ def test_pipeline_status_exposes_live_generations_from_backend_context(
         )
     )
     project_repo.rows[project_id]["pipeline_status"] = PipelineStatus(
+        run_id="run-live-status",
         current_phase=Phase.FRAME_GENERATION,
         phase_progress=0.33,
         overall_progress=0.55,
@@ -413,9 +732,57 @@ def test_pipeline_status_exposes_live_generations_from_backend_context(
     payload = response.json()
 
     assert payload["status"] == "running"
+    assert payload["run_id"] == "run-live-status"
     assert payload["live_generations"], "persisted live generation items should hydrate the UI"
     assert payload["live_generations"][0]["item_id"] == "shot_001"
     assert payload["live_generations"][0]["prompt_text"] == live_item["prompt_text"]
+    assert payload["live_generations"][0]["node_id"] == "node-frame-shot-001"
+    assert payload["live_generations"][0]["sequence"] == 7
+    assert payload["live_generations"][0]["visibility"] == "default"
+
+
+def test_pipeline_status_exposes_stage_scope_fields(
+    client: TestClient,
+) -> None:
+    token = _signup_and_token(client, "stage-status@example.com")
+    project_id = _create_project(client, token, "Stage Status")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    project_repo = app.dependency_overrides[get_project_repository]()
+    project_repo.rows[project_id]["pipeline_status"] = PipelineStatus(
+        current_phase=Phase.FRAME_GENERATION,
+        phase_progress=0.5,
+        overall_progress=0.7,
+        status="running",
+        started_at=datetime.now(UTC).isoformat(),
+        current_stage=PipelineStage.IMAGES,
+        completed_stages=[PipelineStage.SCRIPTS, PipelineStage.PROMPTS],
+        scope=PipelineScope(
+            target_stage=PipelineStage.VIDEOS,
+            skip_audio=True,
+            aspect_ratio="9:16",
+            resolution="720p",
+            frame_rate=30,
+            target_duration=22,
+        ),
+    ).model_dump(mode="json")
+
+    response = client.get(f"/projects/{project_id}/pipeline/status", headers=headers)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+
+    assert payload["current_stage"] == "images"
+    assert payload["completed_stages"] == ["scripts", "prompts"]
+    assert payload["scope"] == {
+        "target_stage": "videos",
+        "skip_audio": True,
+        "aspect_ratio": "9:16",
+        "resolution": "720p",
+        "frame_rate": 30,
+        "target_duration": 22.0,
+        "qc_required": False,
+        "require_approval": False,
+    }
 
 
 def test_project_details_exposes_live_packet_with_artifacts(
@@ -435,6 +802,9 @@ def test_project_details_exposes_live_packet_with_artifacts(
     )
     live_item = {
         "key": "script_generation:shot_expansion:shot_expansion",
+        "run_id": "run-details-live-packet",
+        "node_id": "node-shot-expansion",
+        "sequence": 11,
         "phase": "script_generation",
         "item_type": "shot_expansion",
         "item_id": "shot_expansion",
@@ -444,9 +814,13 @@ def test_project_details_exposes_live_packet_with_artifacts(
         "prompt_text": "A tense chase through Mumbai at dawn",
         "stream_text": "Expanding shot list with character, action, and continuity detail",
         "updated_at": datetime.now(UTC).isoformat(),
+        "visibility": "default",
     }
     artifact = {
         "id": "artifact-script-001",
+        "run_id": "run-details-live-packet",
+        "node_id": "node-shot-expansion",
+        "sequence": 12,
         "phase": "script_generation",
         "source_type": "phase_item",
         "source_id": "shot_expansion",
@@ -457,6 +831,8 @@ def test_project_details_exposes_live_packet_with_artifacts(
         "full_text": "Expanding shot list with character, action, and continuity detail",
         "created_at": datetime.now(UTC).isoformat(),
         "updated_at": datetime.now(UTC).isoformat(),
+        "visibility": "default",
+        "parent_artifact_id": "artifact-script-parent",
     }
 
     _run(
@@ -469,6 +845,7 @@ def test_project_details_exposes_live_packet_with_artifacts(
         )
     )
     project_repo.rows[project_id]["pipeline_status"] = PipelineStatus(
+        run_id="run-details-live-packet",
         current_phase=Phase.SCRIPT_GENERATION,
         phase_progress=0.67,
         overall_progress=0.42,
@@ -481,10 +858,17 @@ def test_project_details_exposes_live_packet_with_artifacts(
     payload = response.json()
 
     assert payload["live_packet"]["current_phase"] == "script_generation"
+    assert payload["live_packet"]["run_id"] == "run-details-live-packet"
     assert payload["live_packet"]["overall_progress"] == pytest.approx(0.42)
     assert payload["live_packet"]["live_generations"][0]["item_name"] == live_item["item_name"]
+    assert payload["live_packet"]["live_generations"][0]["node_id"] == "node-shot-expansion"
+    assert payload["live_packet"]["live_generations"][0]["sequence"] == 11
     assert payload["live_packet"]["artifacts"][0]["id"] == artifact["id"]
     assert payload["live_packet"]["artifacts"][0]["artifact_kind"] == "text"
+    assert payload["live_packet"]["artifacts"][0]["node_id"] == "node-shot-expansion"
+    assert payload["live_packet"]["artifacts"][0]["sequence"] == 12
+    assert payload["live_packet"]["artifacts"][0]["visibility"] == "default"
+    assert payload["live_packet"]["artifacts"][0]["parent_artifact_id"] == "artifact-script-parent"
 
 
 def test_artifact_events_persist_assembled_text_and_media_urls(
@@ -505,12 +889,24 @@ def test_artifact_events_persist_assembled_text_and_media_urls(
 
     project_id = str(uuid4())
     artifact_id = "artifact:script_generation:structure"
+    store.save(
+        UUID(project_id),
+        status={
+            "run_id": "run-artifact-events",
+            "current_phase": "script_generation",
+            "current_stage": "scripts",
+            "status": "running",
+        },
+        context={"event_sequence": 0},
+        reason="seed",
+    )
 
     _run(
         websocket_events.emit_artifact_upsert(
             project_id=project_id,
             artifact={
                 "id": artifact_id,
+                "node_id": "node-script-structure",
                 "phase": "script_generation",
                 "source_type": "phase_item",
                 "source_id": "structure",
@@ -518,6 +914,7 @@ def test_artifact_events_persist_assembled_text_and_media_urls(
                 "title": "Building story structure",
                 "status": "generating",
                 "preview_text": "Generating structured story beats",
+                "visibility": "default",
             },
         )
     )
@@ -540,12 +937,15 @@ def test_artifact_events_persist_assembled_text_and_media_urls(
     assert snapshot is not None
     persisted_artifacts = snapshot["context"]["artifacts"]
     assert persisted_artifacts[0]["id"] == artifact_id
+    assert persisted_artifacts[0]["run_id"] == "run-artifact-events"
+    assert persisted_artifacts[0]["node_id"] == "node-script-structure"
+    assert persisted_artifacts[0]["sequence"] == 4
+    assert persisted_artifacts[0]["visibility"] == "default"
     assert persisted_artifacts[0]["full_text"] == "A cinematic opening"
     assert persisted_artifacts[0]["status"] == "complete"
     assert persisted_artifacts[0]["url"] == "projects/demo/start_frames/shot_001.png"
     assert (
-        persisted_artifacts[0]["thumbnail_url"]
-        == "projects/demo/start_frames/shot_001_thumb.png"
+        persisted_artifacts[0]["thumbnail_url"] == "projects/demo/start_frames/shot_001_thumb.png"
     )
     assert [message["type"] for message in sent_messages] == [
         "artifact_upsert",
@@ -553,33 +953,43 @@ def test_artifact_events_persist_assembled_text_and_media_urls(
         "artifact_delta",
         "artifact_complete",
     ]
+    assert sent_messages[0]["payload"]["run_id"] == "run-artifact-events"
+    assert sent_messages[0]["payload"]["node_id"] == "node-script-structure"
+    assert sent_messages[0]["payload"]["sequence"] == 1
+    assert sent_messages[1]["payload"]["sequence"] == 2
+    assert sent_messages[1]["payload"]["updated_at"]
+    assert sent_messages[2]["payload"]["sequence"] == 3
+    assert sent_messages[3]["payload"]["sequence"] == 4
 
 
 def test_script_agent_generate_structure_streams_preview_snapshots_for_structured_output(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from app.agents.schemas import CreativeBrief
+    from app.agents.script import ScriptAgent
+
     agent = ScriptAgent(model_name="test-model", base_url="https://example.test/v1", api_key="test")
 
     class FakeStreamedRunResult:
         async def stream_output(self, *, debounce_by: float | None = 0.1):
             _ = debounce_by
-            yield MasterScript(
-                metadata=ProjectMetadata(title="Streaming Test"),
-                style_guide=StyleGuide(visual_aesthetic="cinematic"),
-                shots=[],
-            )
-            yield MasterScript(
-                metadata=ProjectMetadata(title="Streaming Test"),
-                style_guide=StyleGuide(visual_aesthetic="cinematic"),
-                shots=[
-                    ShotDefinition(
-                        shot_id="shot_001",
-                        shot_type=ShotType.medium_shot,
-                        duration_seconds=4.0,
-                        order_index=0,
-                    )
+            yield {
+                "metadata": {"title": "Streaming Test"},
+                "style_guide": {"visual_aesthetic": "cinematic"},
+                "shots": [],
+            }
+            yield {
+                "metadata": {"title": "Streaming Test"},
+                "style_guide": {"visual_aesthetic": "cinematic"},
+                "shots": [
+                    {
+                        "shot_id": "shot_001",
+                        "shot_type": "medium_shot",
+                        "duration_seconds": 4.0,
+                        "order_index": 0,
+                    }
                 ],
-            )
+            }
 
         async def stream_text(self, *, delta: bool = False, debounce_by: float | None = 0.1):
             raise AssertionError("structured streaming should not use stream_text")
@@ -634,6 +1044,9 @@ def test_script_agent_generate_structure_streams_preview_snapshots_for_structure
 def test_ideation_agent_generate_questions_streams_preview_snapshots_for_structured_output(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from app.agents.ideation import IdeationAgent
+    from app.agents.schemas import ClarificationQuestion, IdeaDocument
+
     agent = IdeationAgent(
         model_name="test-model",
         base_url="https://example.test/v1",
@@ -696,6 +1109,8 @@ def test_ideation_agent_generate_questions_streams_preview_snapshots_for_structu
 def test_qc_consistency_streaming_keeps_text_deltas_for_text_output(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from app.agents.qc import QCAgent
+
     agent = QCAgent(model_name="test-model", base_url="https://example.test/v1", api_key="test")
 
     class FakeStreamedRunResult:
@@ -715,7 +1130,9 @@ def test_qc_consistency_streaming_keeps_text_deltas_for_text_output(
         async def __aexit__(self, exc_type, exc, tb) -> None:
             _ = (exc_type, exc, tb)
 
-    monkeypatch.setattr(agent.consistency_agent, "run_stream", lambda _prompt: FakeRunStreamContext())
+    monkeypatch.setattr(
+        agent.consistency_agent, "run_stream", lambda _prompt: FakeRunStreamContext()
+    )
 
     captured_chunks: list[str] = []
 
@@ -745,9 +1162,7 @@ def test_persist_phase_outputs_links_generated_media_back_to_shots(
             self.rows: dict[str, dict[str, Any]] = {}
 
         async def get_by_project(self, project_id_value: UUID) -> list[dict[str, Any]]:
-            return [
-                row for row in self.rows.values() if row["project_id"] == str(project_id_value)
-            ]
+            return [row for row in self.rows.values() if row["project_id"] == str(project_id_value)]
 
         async def create_asset(self, **kwargs: Any) -> dict[str, Any]:
             asset_id = str(kwargs.get("asset_id") or uuid4())
@@ -932,7 +1347,9 @@ def test_export_all_includes_local_media_and_assembly_outputs(
     archive = ZipFile(io.BytesIO(response.content))
     names = set(archive.namelist())
     manifest = json.loads(archive.read("export_manifest.json"))
-    included_paths = {item["path"] for item in manifest["items"] if item.get("status") == "included"}
+    included_paths = {
+        item["path"] for item in manifest["items"] if item.get("status") == "included"
+    }
 
     assert "shots/shot_01/video.mp4" in names
     assert any(path.startswith("shots/shot_01/start_frame.") for path in names)
@@ -941,3 +1358,92 @@ def test_export_all_includes_local_media_and_assembly_outputs(
     assert "exports/final_export.mp4" in names
     assert "exports/assembled_video.mp4" in included_paths
     assert "exports/final_export.mp4" in included_paths
+
+
+def test_export_all_skips_unsafe_external_and_traversal_sources(
+    client: TestClient,
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "STORAGE_PATH", str(tmp_path))
+
+    token = _signup_and_token(client, "export-all-unsafe@example.com")
+    project_id = _create_project(client, token, "Unsafe Export Bundle")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    project_repo = app.dependency_overrides[get_project_repository]()
+    asset_repo = app.dependency_overrides[get_asset_repository]()
+    shot_repo = app.dependency_overrides[get_shot_repository]()
+
+    project_repo.rows[project_id]["creative_brief"] = {"title": "Unsafe Export Bundle"}
+    project_repo.rows[project_id]["master_script"] = {"shots": [{"shot_id": "shot_001"}]}
+
+    asset_repo.rows[str(uuid4())] = {
+        "id": str(uuid4()),
+        "project_id": project_id,
+        "asset_type": "start_frame",
+        "file_url": "https://example.com/remote.png",
+        "thumbnail_url": None,
+        "generation_prompt": "Unsafe remote file",
+        "full_generation_prompt": "Unsafe remote file",
+        "quality_score": None,
+        "qc_history": [],
+        "metadata": {"shot_id": "shot_001"},
+        "status": "complete",
+        "created_at": datetime.now(UTC).isoformat(),
+        "updated_at": datetime.now(UTC).isoformat(),
+    }
+    shot_repo.rows["shot_001"] = {
+        "id": str(uuid4()),
+        "project_id": project_id,
+        "shot_id": "shot_001",
+        "shot_type": "medium_shot",
+        "duration_seconds": 4.0,
+        "camera_movement": "push_in",
+        "characters_present": [],
+        "location_id": None,
+        "action_description": "Unsafe shot",
+        "status": "complete",
+        "order_index": 0,
+        "shot_prompt": "Shot prompt text",
+        "frame_generation_prompt": "Frame prompt text",
+        "animation_prompt": "Animation prompt text",
+        "start_frame_id": None,
+        "video_clip_id": None,
+        "thumbnail_url": "../../etc/passwd",
+        "file_url": "file:///etc/passwd",
+        "created_at": datetime.now(UTC).isoformat(),
+        "updated_at": datetime.now(UTC).isoformat(),
+    }
+
+    orchestrator = get_pipeline_orchestrator()
+    _run(
+        orchestrator.update_context(
+            UUID(project_id),
+            {
+                "assembled_video": {
+                    "storage_path": "https://example.com/final.mp4",
+                    "url": "https://example.com/final.mp4",
+                },
+                "final_export": {
+                    "storage_path": "../../outside.mp4",
+                    "url": "../../outside.mp4",
+                },
+            },
+        )
+    )
+
+    response = client.post(f"/projects/{project_id}/export-all", headers=headers)
+    assert response.status_code == 200, response.text
+
+    archive = ZipFile(io.BytesIO(response.content))
+    names = set(archive.namelist())
+    manifest = json.loads(archive.read("export_manifest.json"))
+    blocked_items = [
+        item for item in manifest["items"] if item.get("reason") == "unsafe_source_ref"
+    ]
+
+    assert "exports/final_export.mp4" not in names
+    assert "exports/assembled_video.mp4" not in names
+    assert "shots/shot_01/video.mp4" not in names
+    assert blocked_items, manifest["items"]

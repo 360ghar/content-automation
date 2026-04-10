@@ -2,7 +2,10 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Card, CardBody, CardFooter, CardHeader } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
+import { Modal, ModalBody } from '../components/ui/Modal'
+import { ProjectSetupForm } from '../components/dashboard'
 import { useProjectStore } from '../stores/projectStore'
+import { buildTemplateProjectInput } from './projectCreationState'
 
 const templates = [
   {
@@ -29,14 +32,20 @@ export function TemplatesPage() {
   const navigate = useNavigate()
   const { createProject } = useProjectStore()
   const [loadingTemplateId, setLoadingTemplateId] = useState<string | null>(null)
+  const [selectedTemplate, setSelectedTemplate] = useState<(typeof templates)[number] | null>(null)
 
-  const handleUseTemplate = async (template: (typeof templates)[number]) => {
-    setLoadingTemplateId(template.id)
+  const handleUseTemplate = (template: (typeof templates)[number]) => {
+    setSelectedTemplate(template)
+  }
+
+  const handleCreateFromTemplate = async (values: Parameters<typeof createProject>[0]) => {
+    if (!selectedTemplate) {
+      return
+    }
+    setLoadingTemplateId(selectedTemplate.id)
     try {
-      const project = await createProject({
-        name: `${template.name} Project`,
-        description: template.prompt,
-      })
+      const project = await createProject(buildTemplateProjectInput(values, selectedTemplate.prompt))
+      setSelectedTemplate(null)
       navigate(`/project/${project.id}`)
     } finally {
       setLoadingTemplateId(null)
@@ -69,6 +78,25 @@ export function TemplatesPage() {
           </Card>
         ))}
       </div>
+
+      <Modal
+        open={selectedTemplate !== null}
+        onClose={() => setSelectedTemplate(null)}
+        title={selectedTemplate ? `Create ${selectedTemplate.name}` : 'Create from template'}
+        description="Confirm project settings before this template starts."
+        size="lg"
+      >
+        <ModalBody>
+          <ProjectSetupForm
+            initialName={selectedTemplate ? `${selectedTemplate.name} Project` : ''}
+            initialDescription={selectedTemplate?.prompt}
+            submitLabel="Create From Template"
+            submitting={loadingTemplateId !== null}
+            onCancel={() => setSelectedTemplate(null)}
+            onSubmit={handleCreateFromTemplate}
+          />
+        </ModalBody>
+      </Modal>
     </div>
   )
 }

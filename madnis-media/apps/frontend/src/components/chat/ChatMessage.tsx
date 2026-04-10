@@ -5,6 +5,7 @@ import { Button } from '../ui/Button'
 import { TypingIndicator } from './TypingIndicator'
 import { InlineActions, InlineAction } from './InlineActions'
 import { Copy, RefreshCw, Check } from 'lucide-react'
+import { useClipboard } from '../../hooks/useClipboard'
 import type { Message } from '../../types'
 
 interface ChatMessageProps {
@@ -22,7 +23,7 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
   onRegenerate,
   className,
 }) => {
-  const [copied, setCopied] = useState(false)
+  const { copy, copied } = useClipboard()
   const [displayedContent, setDisplayedContent] = useState('')
   const [isTyping, setIsTyping] = useState(false)
   const contentRef = useRef<HTMLDivElement>(null)
@@ -36,21 +37,11 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
     setIsTyping(message.isStreaming === true && message.content.length > 0)
   }, [message.content, message.isStreaming])
 
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(message.content)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    } catch {
-      console.error('Failed to copy')
-    }
-  }
-
   const handleRegenerate = () => onRegenerate?.(message)
 
   const renderMarkdown = (content: string) => {
     const parts = content.split(/(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g)
-    
+
     return parts.map((part, index) => {
       if (part.startsWith('**') && part.endsWith('**')) {
         return <strong key={index}>{part.slice(2, -2)}</strong>
@@ -68,7 +59,10 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
           </code>
         )
       }
-      return part
+      // React JSX auto-escapes text content so raw HTML in plain text
+      // parts is rendered as literal text, not interpreted as HTML.
+      // This is explicitly safe — do NOT use dangerouslySetInnerHTML here.
+      return <span key={index}>{part}</span>
     })
   }
 
@@ -134,7 +128,7 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
             <Button
               variant="ghost"
               size="sm"
-              onClick={handleCopy}
+              onClick={() => copy(message.content)}
               className="h-6 w-6 p-0 text-surface-400 hover:text-surface-600"
               aria-label="Copy message"
             >

@@ -1,0 +1,121 @@
+flowchart TB
+    subgraph Frontend["Frontend Layer (React + Zustand)"]
+        UI[ProjectWorkspace UI]
+        PipelineStore[PipelineStore<br/>status/checkpoints]
+        WebSocket[WebSocket Client]
+    end
+
+    subgraph API["Backend API Layer (FastAPI)"]
+        PipelineAPI["/projects/{id}/pipeline/*<br/>start|resume|pause|status"]
+        CheckpointAPI["/projects/{id}/checkpoints/*<br/>approve"]
+    end
+
+    subgraph Orchestrator["Pipeline Orchestrator"]
+        PO[PipelineOrchestrator<br/>lifecycle management]
+        ContextStore[(Context Store<br/>in-memory)]
+        BundleSnapshot[(Bundle Snapshots<br/>persistent)]
+    end
+
+    subgraph Phases["8-Phase Pipeline"]
+        direction TB
+        P0[Phase 0: IDEATION]
+        P1[Phase 1: SCRIPT_GENERATION]
+        P2[Phase 2: ASSET_GENERATION]
+        P3[Phase 3: SHOT_PROMPT_BUILDING]
+        P4[Phase 4: FRAME_GENERATION]
+        P5[Phase 5: VIDEO_GENERATION]
+        P6[Phase 6: AUDIO_PRODUCTION]
+        P7[Phase 7: ASSEMBLY_EXPORT]
+    end
+
+    subgraph Agents["AI Agents (pydantic-ai)"]
+        IdeationAgent[IdeationAgent<br/>idea analysis + brief]
+        ScriptAgent[ScriptAgent<br/>script + shots]
+        QCAgent[QCAgent<br/>asset validation]
+    end
+
+    subgraph Services["Business Services"]
+        ImageService[ImageGenerationService]
+        MediaService[MediaPipelineService<br/>video/audio generation]
+        ExportService[ExportSnapshot]
+    end
+
+    subgraph Storage["Data Layer (Supabase)"]
+        DB[(PostgreSQL<br/>projects, shots, assets)]
+        Bucket[Storage Bucket<br/>media files]
+    end
+
+    subgraph External["External Providers"]
+        OpenAI[OpenAI LLM<br/>structured outputs]
+        Veo3[Veo3 API<br/>video generation]
+        ElevenLabs[ElevenLabs<br/>TTS]
+        Suno[Suno<br/>music generation]
+        FFmpeg[FFmpeg<br/>final assembly]
+    end
+
+    UI --> PipelineStore
+    PipelineStore <--> WebSocket
+    WebSocket -->|"phase_changed, artifact_delta,<br/>checkpoint_reached"| UI
+
+    UI -->|"POST /pipeline/start"| PipelineAPI
+    PipelineAPI --> PO
+    CheckpointAPI --> PO
+
+    PO --> ContextStore
+    PO <--> BundleSnapshot
+    PO -->|"execute phase"| Phases
+
+    P0 --> IdeationAgent
+    IdeationAgent --> OpenAI
+    P1 --> ScriptAgent
+    ScriptAgent --> OpenAI
+
+    P2 --> ImageService
+    P2 --> QCAgent
+    P4 --> ImageService
+    QCAgent -->|"quality check"| ImageService
+
+    P3 --> ScriptAgent
+
+    P5 --> MediaService
+    P6 --> MediaService
+    MediaService --> Veo3
+    MediaService --> ElevenLabs
+    MediaService --> Suno
+
+    P7 --> FFmpeg
+    P7 --> ExportService
+
+    PO <--> DB
+    ImageService --> Bucket
+    MediaService --> Bucket
+    ExportService --> Bucket
+
+    P0 -.->|"checkpoint_reached"| WebSocket
+    P2 -.->|"checkpoint_reached<br/>(optional QC)"| WebSocket
+
+    subgraph StageScripts["Stage: scripts"]
+        P0
+        P1
+    end
+
+    subgraph StagePrompts["Stage: prompts"]
+        P3
+    end
+
+    subgraph StageImages["Stage: images"]
+        P2
+        P4
+    end
+
+    subgraph StageVideos["Stage: videos"]
+        P5
+    end
+
+    subgraph StageAudio["Stage: audio"]
+        P6
+    end
+
+    subgraph StageAssembly["Stage: assembly"]
+        P7
+    end

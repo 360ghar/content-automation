@@ -1,5 +1,5 @@
-import { useState } from 'react'
 import { Button } from '../ui/Button'
+import { useClipboard } from '../../hooks/useClipboard'
 
 interface ExportCompleteProps {
   projectName: string
@@ -16,15 +16,7 @@ const ExportComplete: React.FC<ExportCompleteProps> = ({
   onRequestChanges,
   onClose,
 }) => {
-  const [copied, setCopied] = useState(false)
-
-  const handleCopyLink = () => {
-    if (downloadUrl) {
-      navigator.clipboard.writeText(downloadUrl)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    }
-  }
+  const { copy, copied } = useClipboard()
 
   return (
     <div className="space-y-6 py-4">
@@ -110,7 +102,7 @@ const ExportComplete: React.FC<ExportCompleteProps> = ({
           <Button
             variant="outline"
             fullWidth
-            onClick={handleCopyLink}
+            onClick={() => downloadUrl && copy(downloadUrl)}
             leftIcon={
               copied ? (
                 <svg className="w-4 h-4 text-success-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">

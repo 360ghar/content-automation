@@ -30,10 +30,10 @@ function createArtifact(overrides: Partial<ProjectArtifact> = {}): ProjectArtifa
 
 function createLivePacket(overrides: Partial<LivePacket> = {}): LivePacket {
   return {
-    currentPhase: overrides.currentPhase || 'script_generation',
-    overallProgress: overrides.overallProgress || 33,
-    liveGenerations: overrides.liveGenerations || [],
-    artifacts: overrides.artifacts || [],
+    currentPhase: overrides.currentPhase ?? 'script_generation',
+    overallProgress: overrides.overallProgress ?? 33,
+    liveGenerations: overrides.liveGenerations ?? [],
+    artifacts: overrides.artifacts ?? [],
   }
 }
 
@@ -114,4 +114,61 @@ test('resume auto-follow jumps back to the newest artifact', () => {
 
   assert.equal(resumed.isSelectionPinned, false)
   assert.deepEqual(resumed.selection, { type: 'artifact', id: 'artifact-2' })
+})
+
+test('artifact upserts dedupe replayed websocket events by artifact id', () => {
+  const initialState = createProjectDetailsRealtimeState(
+    createLivePacket({
+      artifacts: [
+        createArtifact({
+          id: 'artifact-1',
+          title: 'Original title',
+          updatedAt: '2026-03-07T10:00:00.000Z',
+        }),
+      ],
+    })
+  )
+
+  const nextState = projectDetailsRealtimeReducer(initialState, {
+    type: 'artifact_upsert',
+    artifact: createArtifact({
+      id: 'artifact-1',
+      title: 'Replayed artifact',
+      updatedAt: '2026-03-07T10:00:02.000Z',
+    }),
+  })
+
+  assert.equal(nextState.livePacket.artifacts.length, 1)
+  assert.equal(nextState.livePacket.artifacts[0]?.title, 'Replayed artifact')
+  assert.equal(nextState.livePacket.artifacts[0]?.updatedAt, '2026-03-07T10:00:02.000Z')
+})
+
+test('reset clears stale realtime artifacts when switching projects', () => {
+  const initialState = createProjectDetailsRealtimeState(
+    createLivePacket({
+      currentPhase: 'video_generation',
+      overallProgress: 88,
+      artifacts: [
+        createArtifact({
+          id: 'artifact-1',
+          updatedAt: '2026-03-07T10:00:00.000Z',
+        }),
+      ],
+    })
+  )
+
+  const nextState = projectDetailsRealtimeReducer(initialState, {
+    type: 'reset',
+    livePacket: createLivePacket({
+      currentPhase: 'ideation',
+      overallProgress: 0,
+      artifacts: [],
+    }),
+  })
+
+  assert.equal(nextState.livePacket.currentPhase, 'ideation')
+  assert.equal(nextState.livePacket.overallProgress, 0)
+  assert.equal(nextState.livePacket.artifacts.length, 0)
+  assert.equal(nextState.selection, null)
+  assert.equal(nextState.isSelectionPinned, false)
 })

@@ -3,18 +3,23 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Mail, ArrowLeft, RefreshCw, CheckCircle } from 'lucide-react'
 import { useAuthStore } from '../../stores/authStore'
 import { Button } from '../../components/ui/Button'
+import { resolveVerificationEmail } from '../../auth/authRoutingState'
 
 const EmailVerificationSentPage: React.FC = () => {
   const location = useLocation()
   const navigate = useNavigate()
-  const { resendConfirmation, isLoading, error, clearError } = useAuthStore()
+  const { resendConfirmation, isLoading, error, clearError, pendingVerificationEmail } =
+    useAuthStore()
 
-  // Get email from navigation state or fallback to empty
-  const [email] = useState<string>(location.state?.email || '')
+  const routeState = location.state as { email?: unknown } | null
+  const email = resolveVerificationEmail({
+    pendingVerificationEmail,
+    routeStateEmail: routeState?.email,
+  })
   const [resendSuccess, setResendSuccess] = useState(false)
   const [countdown, setCountdown] = useState(0)
 
-  // Redirect if no email is provided
+  // Redirect if no email can be recovered from auth flow state.
   useEffect(() => {
     if (!email) {
       navigate('/signup')

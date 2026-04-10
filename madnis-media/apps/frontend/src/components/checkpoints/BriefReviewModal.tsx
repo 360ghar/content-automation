@@ -520,7 +520,7 @@ const BriefReviewModal: React.FC<BriefReviewModalProps> = ({
                   <Button
                     variant="primary"
                     size="lg"
-                    onClick={() => onApprove(brief)}
+                    onClick={() => onApprove(editedBrief)}
                     leftIcon={<Check className="h-4 w-4" />}
                   >
                     Approve & Continue

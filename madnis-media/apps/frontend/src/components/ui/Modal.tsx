@@ -1,6 +1,8 @@
-import { useEffect, useCallback } from 'react'
+import { useEffect, useCallback, useRef } from 'react'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { cn } from '../../lib/utils'
+
+let openModalCount = 0
 
 export interface ModalProps {
   open: boolean
@@ -31,6 +33,8 @@ const Modal: React.FC<ModalProps> = ({
     full: 'max-w-4xl',
   }
 
+  const wasOpenRef = useRef(false)
+
   const handleEscape = useCallback(
     (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -43,11 +47,20 @@ const Modal: React.FC<ModalProps> = ({
   useEffect(() => {
     if (open) {
       document.addEventListener('keydown', handleEscape)
+      openModalCount += 1
       document.body.style.overflow = 'hidden'
+      wasOpenRef.current = true
     }
     return () => {
       document.removeEventListener('keydown', handleEscape)
-      document.body.style.overflow = ''
+      if (wasOpenRef.current) {
+        openModalCount -= 1
+        wasOpenRef.current = false
+        if (openModalCount <= 0) {
+          openModalCount = 0
+          document.body.style.overflow = ''
+        }
+      }
     }
   }, [open, handleEscape])
 

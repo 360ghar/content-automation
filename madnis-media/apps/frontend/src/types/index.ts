@@ -29,6 +29,7 @@ export type {
   SubscriptionStatus,
   PaymentMethodType,
   InvoiceStatus,
+  GenerationStatus,
   CharacterDefinition,
   MasterScript,
   CharacterSummary,

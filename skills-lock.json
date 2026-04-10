@@ -51,6 +51,11 @@
       "sourceType": "github",
       "computedHash": "1f5831dbfcddda9ac3e706f2ca81a3887fef9598159966d27ef672d86e255242"
     },
+    "teach-impeccable": {
+      "source": "pbakaus/impeccable",
+      "sourceType": "github",
+      "computedHash": "90b126d03395f5159f8463e7d402fe1580d93b514adb83f9d0c3774ae40e7c9e"
+    },
     "test-driven-development": {
       "source": "obra/superpowers",
       "sourceType": "github",

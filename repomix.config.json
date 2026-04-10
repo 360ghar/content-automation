@@ -1,0 +1,69 @@
+{
+  "$schema": "https://repomix.com/schemas/latest/schema.json",
+  "output": {
+    "filePath": "repomix-output.xml",
+    "style": "xml",
+    "fileSummary": true,
+    "directoryStructure": true,
+    "files": true,
+    "removeComments": false,
+    "removeEmptyLines": true,
+    "showLineNumbers": true,
+    "topFilesLength": 10,
+    "truncateBase64": true,
+    "includeEmptyDirectories": false,
+    "git": {
+      "sortByChanges": true,
+      "sortByChangesMaxCommits": 100,
+      "includeDiffs": false,
+      "includeLogs": false
+    }
+  },
+  "ignore": {
+    "useGitignore": true,
+    "useDefaultPatterns": true,
+    "customPatterns": [
+      ".mypy_cache/",
+      ".pytest_cache/",
+      ".ruff_cache/",
+      ".turbo/",
+      "storage/",
+      ".playwright-mcp/",
+      "repomix-output.xml",
+      "package-lock.json",
+      "skills-lock.json",
+      // "PRD.md",
+      "UIUX.md",
+      "todo.md",
+      "CLAUDE.md",
+      "AGENTS.md",
+      "logs/",
+      ".agents/",
+      ".github/",
+      "**/tests/**",
+      "**/test/**",
+      "repomix.config.json",
+      "madnis-media/apps/backend/scripts/migrate.py",
+      "uv.lock",
+      "supabase/migrations/",
+      "supabase/seeds/",
+      "supabase/manual/",
+      "supabase/config.toml",
+      "Dockerfile",
+      ".dockerignore",
+      "docker-compose.yml",
+      "turbo.json",
+      "tsconfig*.json",
+      "postcss.config.*",
+      ".eslintrc.*",
+      "tailwind.config.*",
+      "pyproject.toml"
+    ]
+  },
+  "security": {
+    "enableSecurityCheck": true
+  },
+  "tokenCount": {
+    "encoding": "o200k_base"
+  }
+}

@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { devtools } from 'zustand/middleware'
-import type { Toast } from '../types'
+import { generateId } from '@/lib/utils'
+import type { Toast } from '../types/index.ts'
 
 interface UIState {
   sidebarOpen: boolean
@@ -15,10 +16,6 @@ interface UIState {
   addToast: (toast: Omit<Toast, 'id'>) => string
   removeToast: (id: string) => void
   clearToasts: () => void
-}
-
-function generateId(): string {
-  return `toast_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
 }
 
 export const useUIStore = create<UIState>()(
@@ -38,7 +35,7 @@ export const useUIStore = create<UIState>()(
       closeModal: () => set({ modalOpen: null }),
 
       addToast: (toast) => {
-        const id = generateId()
+        const id = generateId('toast')
         const duration = toast.duration ?? 5000
         
         const newToast: Toast = {

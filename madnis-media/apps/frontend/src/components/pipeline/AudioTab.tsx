@@ -26,15 +26,18 @@ const AudioTab: React.FC<AudioTabProps> = ({
 
   const renderWaveform = () => (
     <div className="h-12 bg-surface-100 dark:bg-surface-800 rounded-lg flex items-center justify-center gap-0.5 px-2">
-      {Array.from({ length: 60 }).map((_, i) => (
-        <div
-          key={i}
-          className="w-1 bg-primary-300 dark:bg-primary-600 rounded-full"
-          style={{
-            height: `${Math.random() * 70 + 30}%`,
-          }}
-        />
-      ))}
+      {Array.from({ length: 60 }).map((_, i) => {
+        const height = ((i * 7 + 13) % 70) + 30  // deterministic pseudo-random
+        return (
+          <div
+            key={i}
+            className="w-1 bg-primary-300 dark:bg-primary-600 rounded-full"
+            style={{
+              height: `${height}%`,
+            }}
+          />
+        )
+      })}
     </div>
   )
 

@@ -21,9 +21,20 @@ export function mergeById<T extends Identifiable>(base: T[], incoming: T[]): T[]
   if (incoming.length === 0) return base
 
   const incomingMap = new Map(incoming.map((item) => [item.id, item]))
-  const merged = base.map((item) => incomingMap.get(item.id) || item)
-  const existingIds = new Set(base.map((item) => item.id))
 
+  // Keep items from base that exist in incoming (updated), and add new items from incoming.
+  // Remove items from base that are not in incoming (deleted from server).
+  const merged: T[] = []
+  for (const item of base) {
+    const updated = incomingMap.get(item.id)
+    if (updated) {
+      merged.push(updated)
+    }
+    // Items in base but not in incoming are dropped (deleted on server)
+  }
+
+  // Add items that are in incoming but not in base (new items)
+  const existingIds = new Set(base.map((item) => item.id))
   for (const item of incoming) {
     if (!existingIds.has(item.id)) {
       merged.push(item)

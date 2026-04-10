@@ -15,10 +15,16 @@ from app.agents.schemas import (
     IdeaDocument,
 )
 from app.core.config import settings
+from app.utils.logger import summarize_validation_errors
 
 logger = logging.getLogger(__name__)
 StreamHandler = Callable[[str], Awaitable[None]]
 PreviewFormatter = Callable[[Any], str | None]
+VALIDATION_INPUT_LOG_LIMIT = 4000
+
+
+def _truncate_validation_input(value: Any) -> str:
+    return repr(value)[:VALIDATION_INPUT_LOG_LIMIT]
 
 
 class IdeationAgent:
@@ -44,19 +50,19 @@ class IdeationAgent:
             model,
             system_prompt=IDEATION_SYSTEM_PROMPT,
             output_type=IdeaDocument,
-            retries=2,
+            retries=3,
         )
         self.question_agent = Agent(
             model,
             system_prompt=IDEATION_SYSTEM_PROMPT,
             output_type=list[ClarificationQuestion],
-            retries=2,
+            retries=3,
         )
         self.brief_agent = Agent(
             model,
             system_prompt=IDEATION_SYSTEM_PROMPT,
             output_type=CreativeBrief,
-            retries=2,
+            retries=3,
         )
 
     async def _run_streamed_output(
@@ -68,10 +74,11 @@ class IdeationAgent:
         text_stream: bool = False,
         preview_formatter: PreviewFormatter | None = None,
     ) -> Any:
+        timeout = settings.AI_AGENT_IDEATION_TIMEOUT
         if stream_handler is None:
             result = await asyncio.wait_for(
                 agent.run(prompt),
-                timeout=settings.AI_AGENT_CALL_TIMEOUT,
+                timeout=timeout,
             )
             return result.output
 
@@ -93,7 +100,7 @@ class IdeationAgent:
 
         return await asyncio.wait_for(
             _execute(),
-            timeout=settings.AI_AGENT_CALL_TIMEOUT,
+            timeout=timeout,
         )
 
     @staticmethod
@@ -123,8 +130,10 @@ class IdeationAgent:
         dimension_scores = cls._value(value, "dimension_scores")
         if isinstance(dimension_scores, dict):
             weak_dims = [
-                str(dim) for dim, score in dimension_scores.items()
-                if isinstance(score, (int, float)) and score < settings.IDEATION_CONFIDENCE_THRESHOLD
+                str(dim)
+                for dim, score in dimension_scores.items()
+                if isinstance(score, (int, float))
+                and score < settings.IDEATION_CONFIDENCE_THRESHOLD
             ]
             if weak_dims:
                 lines.append(f"Needs clarity: {', '.join(weak_dims[:4])}")
@@ -160,7 +169,9 @@ class IdeationAgent:
 
         return "\n".join(lines) if lines else None
 
-    async def analyze_idea(self, idea: str, stream_handler: StreamHandler | None = None) -> IdeaDocument:
+    async def analyze_idea(
+        self, idea: str, stream_handler: StreamHandler | None = None
+    ) -> IdeaDocument:
         logger.info("Starting idea analysis", extra={"idea_len": len(idea)})
         prompt = f"""Analyze this creative idea and provide an initial assessment.
 
@@ -195,20 +206,26 @@ Focus on identifying what's clear vs what needs clarification."""
         except asyncio.TimeoutError:
             logger.error(
                 "Idea analysis timed out",
-                extra={"timeout": settings.AI_AGENT_CALL_TIMEOUT},
+                extra={"timeout": settings.AI_AGENT_IDEATION_TIMEOUT},
             )
             raise
         except ValidationError as e:
-            for error in e.errors():
-                logger.error(
-                    "Ideation analyze_idea validation error",
-                    extra={
-                        "field": ".".join(str(p) for p in error.get("loc", [])),
-                        "error_type": error.get("type"),
-                        "error_msg": error.get("msg"),
-                        "received": repr(error.get("input"))[:500],
-                    },
-                )
+            logger.error(
+                "ideation.validation_failed",
+                extra={
+                    "stage": "analyze_idea",
+                    **summarize_validation_errors(
+                        [
+                            {
+                                "field": ".".join(str(p) for p in error.get("loc", [])),
+                                "received": _truncate_validation_input(error.get("input")),
+                                "expected": error.get("type"),
+                            }
+                            for error in e.errors()
+                        ]
+                    ),
+                },
+            )
             raise
         except Exception as e:
             logger.exception(
@@ -218,12 +235,14 @@ Focus on identifying what's clear vs what needs clarification."""
             raise
 
     async def generate_questions(
-        self, idea_doc: IdeaDocument, max_questions: int = 5, stream_handler: StreamHandler | None = None,
+        self,
+        idea_doc: IdeaDocument,
+        max_questions: int = 5,
+        stream_handler: StreamHandler | None = None,
     ) -> list[ClarificationQuestion]:
         threshold = settings.IDEATION_CONFIDENCE_THRESHOLD
         low_confidence_dims = [
-            dim for dim, score in idea_doc.dimension_scores.items()
-            if score < threshold
+            dim for dim, score in idea_doc.dimension_scores.items() if score < threshold
         ]
 
         logger.info(
@@ -268,20 +287,26 @@ For each question you MUST:
         except asyncio.TimeoutError:
             logger.error(
                 "Question generation timed out",
-                extra={"timeout": settings.AI_AGENT_CALL_TIMEOUT},
+                extra={"timeout": settings.AI_AGENT_IDEATION_TIMEOUT},
             )
             raise
         except ValidationError as e:
-            for error in e.errors():
-                logger.error(
-                    "Ideation generate_questions validation error",
-                    extra={
-                        "field": ".".join(str(p) for p in error.get("loc", [])),
-                        "error_type": error.get("type"),
-                        "error_msg": error.get("msg"),
-                        "received": repr(error.get("input"))[:500],
-                    },
-                )
+            logger.error(
+                "ideation.validation_failed",
+                extra={
+                    "stage": "generate_questions",
+                    **summarize_validation_errors(
+                        [
+                            {
+                                "field": ".".join(str(p) for p in error.get("loc", [])),
+                                "received": _truncate_validation_input(error.get("input")),
+                                "expected": error.get("type"),
+                            }
+                            for error in e.errors()
+                        ]
+                    ),
+                },
+            )
             raise
         except Exception as e:
             logger.exception(
@@ -291,7 +316,10 @@ For each question you MUST:
             raise
 
     async def update_idea_document(
-        self, idea_doc: IdeaDocument, user_response: str, stream_handler: StreamHandler | None = None,
+        self,
+        idea_doc: IdeaDocument,
+        user_response: str,
+        stream_handler: StreamHandler | None = None,
     ) -> IdeaDocument:
         logger.info(
             "Updating idea document with user response",
@@ -328,20 +356,26 @@ Create an updated IdeaDocument that:
         except asyncio.TimeoutError:
             logger.error(
                 "Idea document update timed out",
-                extra={"timeout": settings.AI_AGENT_CALL_TIMEOUT},
+                extra={"timeout": settings.AI_AGENT_IDEATION_TIMEOUT},
             )
             raise
         except ValidationError as e:
-            for error in e.errors():
-                logger.error(
-                    "Ideation update_idea_document validation error",
-                    extra={
-                        "field": ".".join(str(p) for p in error.get("loc", [])),
-                        "error_type": error.get("type"),
-                        "error_msg": error.get("msg"),
-                        "received": repr(error.get("input"))[:500],
-                    },
-                )
+            logger.error(
+                "ideation.validation_failed",
+                extra={
+                    "stage": "update_idea_document",
+                    **summarize_validation_errors(
+                        [
+                            {
+                                "field": ".".join(str(p) for p in error.get("loc", [])),
+                                "received": _truncate_validation_input(error.get("input")),
+                                "expected": error.get("type"),
+                            }
+                            for error in e.errors()
+                        ]
+                    ),
+                },
+            )
             raise
         except Exception as e:
             logger.exception(
@@ -352,15 +386,42 @@ Create an updated IdeaDocument that:
 
     async def check_confidence(self, idea_doc: IdeaDocument) -> tuple[bool, dict]:
         threshold = settings.IDEATION_CONFIDENCE_THRESHOLD
+        dimension_minimum = 0.5  # PRD: no single dimension may score below 50%
         passed = idea_doc.total_confidence >= threshold
         gaps = {dim: score for dim, score in idea_doc.dimension_scores.items() if score < threshold}
+        # PRD requirement: individual dimensions must each meet the minimum threshold
+        below_minimum = {
+            dim: score
+            for dim, score in idea_doc.dimension_scores.items()
+            if score < dimension_minimum
+        }
+        if below_minimum:
+            passed = False
+            gaps.update(below_minimum)
         return passed, gaps
 
-    async def generate_creative_brief(self, idea_doc: IdeaDocument, stream_handler: StreamHandler | None = None) -> CreativeBrief:
+    async def generate_creative_brief(
+        self, idea_doc: IdeaDocument, stream_handler: StreamHandler | None = None
+    ) -> CreativeBrief:
         logger.info(
             "Generating creative brief",
             extra={"total_confidence": idea_doc.total_confidence},
         )
+
+        # Include key excerpts from conversation history for richer context
+        conversation_excerpts = ""
+        if idea_doc.clarifications:
+            excerpts = []
+            for qa in idea_doc.clarifications[:6]:
+                q = qa.get("question", "")
+                a = qa.get("answer", "")
+                if q and a:
+                    excerpts.append(f"  Q: {q}\n  A: {a}")
+            if excerpts:
+                conversation_excerpts = "\n\nConversation History (user's own words):\n" + "\n".join(
+                    excerpts
+                )
+
         prompt = f"""Generate a comprehensive creative brief from this idea document.
 
 Idea Document:
@@ -368,7 +429,7 @@ Idea Document:
 - Clarifications: {idea_doc.clarifications}
 - Creative Summary: {idea_doc.creative_summary}
 - Dimension Scores: {idea_doc.dimension_scores}
-- Total Confidence: {idea_doc.total_confidence}
+- Total Confidence: {idea_doc.total_confidence}{conversation_excerpts}
 
 Create a CreativeBrief with:
 1. title: A compelling title for the project
@@ -397,20 +458,26 @@ Be specific and actionable - this brief will guide the entire production."""
         except asyncio.TimeoutError:
             logger.error(
                 "Creative brief generation timed out",
-                extra={"timeout": settings.AI_AGENT_CALL_TIMEOUT},
+                extra={"timeout": settings.AI_AGENT_IDEATION_TIMEOUT},
             )
             raise
         except ValidationError as e:
-            for error in e.errors():
-                logger.error(
-                    "Ideation generate_creative_brief validation error",
-                    extra={
-                        "field": ".".join(str(p) for p in error.get("loc", [])),
-                        "error_type": error.get("type"),
-                        "error_msg": error.get("msg"),
-                        "received": repr(error.get("input"))[:500],
-                    },
-                )
+            logger.error(
+                "ideation.validation_failed",
+                extra={
+                    "stage": "generate_creative_brief",
+                    **summarize_validation_errors(
+                        [
+                            {
+                                "field": ".".join(str(p) for p in error.get("loc", [])),
+                                "received": _truncate_validation_input(error.get("input")),
+                                "expected": error.get("type"),
+                            }
+                            for error in e.errors()
+                        ]
+                    ),
+                },
+            )
             raise
         except Exception as e:
             logger.exception(

@@ -124,6 +124,12 @@ compression artifacts, blocking"""
         if additional:
             combined = f"{combined},\n{', '.join(additional)}"
 
+        # Truncate to a reasonable max length (~300 chars / ~75 tokens)
+        # to avoid exceeding CLIP token limits on image generation models.
+        max_chars = 300
+        if len(combined) > max_chars:
+            combined = combined[:max_chars].rstrip(", \n")
+
         return combined
 
     @classmethod

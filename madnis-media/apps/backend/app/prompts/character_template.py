@@ -255,7 +255,7 @@ TECHNICAL:
         ]
 
         feature_string = "|".join(key_features)
-        return hashlib.md5(feature_string.encode()).hexdigest()[:8]
+        return hashlib.sha256(feature_string.encode()).hexdigest()[:8]
 
     # Private helper methods
 

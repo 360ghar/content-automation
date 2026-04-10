@@ -1,6 +1,21 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useState, useEffect } from 'react'
+import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { pipelineService, type BriefEditData } from '@/services/pipelineService'
 import { PipelinePhase } from '@madnis-media/shared'
+import { toast } from '@/stores/uiStore'
+import { ApiClientError } from '@/services/api'
+import { websocketService } from '@/services/websocketService'
+import { usePipelineStore } from '@/stores/pipelineStore'
+
+function getMutationErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof ApiClientError) {
+    return error.message || fallback
+  }
+  if (error instanceof Error) {
+    return error.message || fallback
+  }
+  return fallback
+}
 
 // Query keys
 export const pipelineKeys = {
@@ -10,8 +25,44 @@ export const pipelineKeys = {
   prompts: (projectId: string) => [...pipelineKeys.all, 'prompts', projectId] as const,
 }
 
+export async function invalidatePipelineQueries(
+  queryClient: QueryClient,
+  projectId: string
+): Promise<void> {
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: pipelineKeys.status(projectId) }),
+    queryClient.invalidateQueries({ queryKey: pipelineKeys.dashboard(projectId) }),
+    queryClient.invalidateQueries({ queryKey: pipelineKeys.prompts(projectId) }),
+  ])
+}
+
+/** Returns adaptive staleTime and refetchInterval based on WS connection and pipeline activity */
+function useAdaptivePollingConfig() {
+  const [wsConnected, setWsConnected] = useState(websocketService.getStatus() === 'connected')
+  const isRunning = usePipelineStore((s) => s.isRunning)
+
+  useEffect(() => {
+    return websocketService.onStatusChange((status) => {
+      setWsConnected(status === 'connected')
+    })
+  }, [])
+
+  if (wsConnected && isRunning) {
+    // WS handles real-time updates, poll infrequently as backup
+    return { staleTime: 60_000, refetchInterval: false as const }
+  }
+  if (!wsConnected && isRunning) {
+    // No WS — poll aggressively
+    return { staleTime: 5_000, refetchInterval: 5_000 }
+  }
+  // Idle — no need to poll often
+  return { staleTime: 120_000, refetchInterval: false as const }
+}
+
 // Hook for fetching pipeline status
 export function usePipelineStatus(projectId: string | undefined) {
+  const polling = useAdaptivePollingConfig()
+
   return useQuery({
     queryKey: pipelineKeys.status(projectId || ''),
     queryFn: async () => {
@@ -19,7 +70,8 @@ export function usePipelineStatus(projectId: string | undefined) {
       return pipelineService.getPipelineStatus(projectId)
     },
     enabled: !!projectId,
-    staleTime: 30 * 1000, // 30 seconds - pipeline status changes frequently
+    staleTime: polling.staleTime,
+    refetchInterval: polling.refetchInterval,
     refetchOnWindowFocus: true,
   })
 }
@@ -58,10 +110,8 @@ export function useStartPipeline() {
 
   return useMutation({
     mutationFn: (projectId: string) => pipelineService.startPipeline(projectId),
-    onSuccess: (_, projectId) => {
-      queryClient.invalidateQueries({ queryKey: pipelineKeys.status(projectId) })
-      queryClient.invalidateQueries({ queryKey: pipelineKeys.dashboard(projectId) })
-    },
+    onSuccess: (_, projectId) => invalidatePipelineQueries(queryClient, projectId),
+    onError: (error) => toast.error('Failed to start pipeline', getMutationErrorMessage(error, 'Please try again')),
   })
 }
 
@@ -71,10 +121,8 @@ export function usePausePipeline() {
 
   return useMutation({
     mutationFn: (projectId: string) => pipelineService.pausePipeline(projectId),
-    onSuccess: (_, projectId) => {
-      queryClient.invalidateQueries({ queryKey: pipelineKeys.status(projectId) })
-      queryClient.invalidateQueries({ queryKey: pipelineKeys.dashboard(projectId) })
-    },
+    onSuccess: (_, projectId) => invalidatePipelineQueries(queryClient, projectId),
+    onError: (error) => toast.error('Failed to pause pipeline', getMutationErrorMessage(error, 'Please try again')),
   })
 }
 
@@ -84,10 +132,8 @@ export function useResumePipeline() {
 
   return useMutation({
     mutationFn: (projectId: string) => pipelineService.resumePipeline(projectId),
-    onSuccess: (_, projectId) => {
-      queryClient.invalidateQueries({ queryKey: pipelineKeys.status(projectId) })
-      queryClient.invalidateQueries({ queryKey: pipelineKeys.dashboard(projectId) })
-    },
+    onSuccess: (_, projectId) => invalidatePipelineQueries(queryClient, projectId),
+    onError: (error) => toast.error('Failed to resume pipeline', getMutationErrorMessage(error, 'Please try again')),
   })
 }
 
@@ -98,10 +144,8 @@ export function useRetryPhase() {
   return useMutation({
     mutationFn: ({ projectId, phase }: { projectId: string; phase: PipelinePhase }) =>
       pipelineService.retryPhase(projectId, phase),
-    onSuccess: (_, { projectId }) => {
-      queryClient.invalidateQueries({ queryKey: pipelineKeys.status(projectId) })
-      queryClient.invalidateQueries({ queryKey: pipelineKeys.dashboard(projectId) })
-    },
+    onSuccess: (_, { projectId }) => invalidatePipelineQueries(queryClient, projectId),
+    onError: (error) => toast.error('Failed to retry phase', getMutationErrorMessage(error, 'Please try again')),
   })
 }
 
@@ -111,10 +155,8 @@ export function useApproveBrief() {
 
   return useMutation({
     mutationFn: (projectId: string) => pipelineService.approveBrief(projectId),
-    onSuccess: (_, projectId) => {
-      queryClient.invalidateQueries({ queryKey: pipelineKeys.status(projectId) })
-      queryClient.invalidateQueries({ queryKey: pipelineKeys.dashboard(projectId) })
-    },
+    onSuccess: (_, projectId) => invalidatePipelineQueries(queryClient, projectId),
+    onError: (error) => toast.error('Failed to approve brief', getMutationErrorMessage(error, 'Please try again')),
   })
 }
 
@@ -125,10 +167,8 @@ export function useEditBrief() {
   return useMutation({
     mutationFn: ({ projectId, changes }: { projectId: string; changes: BriefEditData }) =>
       pipelineService.editBrief(projectId, changes),
-    onSuccess: (_, { projectId }) => {
-      queryClient.invalidateQueries({ queryKey: pipelineKeys.status(projectId) })
-      queryClient.invalidateQueries({ queryKey: pipelineKeys.dashboard(projectId) })
-    },
+    onSuccess: (_, { projectId }) => invalidatePipelineQueries(queryClient, projectId),
+    onError: (error) => toast.error('Failed to save brief changes', getMutationErrorMessage(error, 'Please try again')),
   })
 }
 
@@ -139,10 +179,8 @@ export function useApproveAssets() {
   return useMutation({
     mutationFn: ({ projectId, assetIds }: { projectId: string; assetIds: string[] }) =>
       pipelineService.approveAssets(projectId, assetIds),
-    onSuccess: (_, { projectId }) => {
-      queryClient.invalidateQueries({ queryKey: pipelineKeys.status(projectId) })
-      queryClient.invalidateQueries({ queryKey: pipelineKeys.dashboard(projectId) })
-    },
+    onSuccess: (_, { projectId }) => invalidatePipelineQueries(queryClient, projectId),
+    onError: (error) => toast.error('Failed to approve assets', getMutationErrorMessage(error, 'Please try again')),
   })
 }
 
@@ -153,10 +191,29 @@ export function useRegenerateAssets() {
   return useMutation({
     mutationFn: ({ projectId, assetIds, feedback }: { projectId: string; assetIds: string[]; feedback: string }) =>
       pipelineService.regenerateAssets(projectId, assetIds, feedback),
-    onSuccess: (_, { projectId }) => {
-      queryClient.invalidateQueries({ queryKey: pipelineKeys.status(projectId) })
-      queryClient.invalidateQueries({ queryKey: pipelineKeys.dashboard(projectId) })
-    },
+    onSuccess: (_, { projectId }) => invalidatePipelineQueries(queryClient, projectId),
+    onError: (error) => toast.error('Failed to regenerate assets', getMutationErrorMessage(error, 'Please try again')),
+  })
+}
+
+export function useContinueStage() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (projectId: string) => pipelineService.continueStage(projectId),
+    onSuccess: (_, projectId) => invalidatePipelineQueries(queryClient, projectId),
+    onError: (error) => toast.error('Failed to continue to next stage', getMutationErrorMessage(error, 'Please try again')),
+  })
+}
+
+export function useExtendScope() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: ({ projectId, targetStage }: { projectId: string; targetStage: string }) =>
+      pipelineService.extendScope(projectId, targetStage),
+    onSuccess: (_, { projectId }) => invalidatePipelineQueries(queryClient, projectId),
+    onError: (error) => toast.error('Failed to extend pipeline scope', getMutationErrorMessage(error, 'Please try again')),
   })
 }
 
@@ -170,6 +227,7 @@ export function useUpdatePrompt() {
     onSuccess: (_, { projectId }) => {
       queryClient.invalidateQueries({ queryKey: pipelineKeys.prompts(projectId) })
     },
+    onError: (error) => toast.error('Failed to update prompt', getMutationErrorMessage(error, 'Please try again')),
   })
 }
 
@@ -183,5 +241,6 @@ export function useRegeneratePrompt() {
     onSuccess: (_, { projectId }) => {
       queryClient.invalidateQueries({ queryKey: pipelineKeys.prompts(projectId) })
     },
+    onError: (error) => toast.error('Failed to regenerate prompt', getMutationErrorMessage(error, 'Please try again')),
   })
 }

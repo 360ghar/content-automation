@@ -17,7 +17,7 @@ import {
 } from 'lucide-react'
 
 type ViewMode = 'grid' | 'list'
-type FilterType = 'all' | 'character' | 'location' | 'prop'
+type FilterType = 'all' | 'character' | 'location' | 'prop' | 'style_frame' | 'start_frame'
 type FilterStatus = 'all' | 'pending' | 'approved' | 'generating' | 'failed'
 
 interface AssetGalleryProps {
@@ -65,9 +65,13 @@ const AssetGallery: React.FC<AssetGalleryProps> = ({
       character: [],
       location: [],
       prop: [],
+      style_frame: [],
+      start_frame: [],
     }
     filteredAssets.forEach((asset) => {
-      groups[asset.type]?.push(asset)
+      if (groups[asset.type]) {
+        groups[asset.type].push(asset)
+      }
     })
     return groups
   }, [filteredAssets])
@@ -119,6 +123,8 @@ const AssetGallery: React.FC<AssetGalleryProps> = ({
     { value: 'character' as FilterType, label: 'Characters', icon: Image, count: groupedAssets.character.length },
     { value: 'location' as FilterType, label: 'Locations', icon: MapPin, count: groupedAssets.location.length },
     { value: 'prop' as FilterType, label: 'Props', icon: Package, count: groupedAssets.prop.length },
+    { value: 'style_frame' as FilterType, label: 'Style Frames', icon: Image, count: groupedAssets.style_frame.length },
+    { value: 'start_frame' as FilterType, label: 'Start Frames', icon: Image, count: groupedAssets.start_frame.length },
   ]
 
   const statusFilters = [

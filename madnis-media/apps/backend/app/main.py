@@ -1,7 +1,10 @@
+import base64
+import hashlib
+import json
 import logging
 import time
 from contextlib import asynccontextmanager
-from typing import Any, AsyncGenerator
+from typing import AsyncGenerator
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
@@ -11,10 +14,25 @@ from fastapi.responses import JSONResponse
 
 from app.api.routes import api_routers
 from app.core.config import settings
-from app.core.exceptions import EmailNotConfirmedError, MadnisMediaException, ValidationError
+from app.core.exceptions import (
+    AuthenticationError,
+    EmailNotConfirmedError,
+    MadnisMediaException,
+    RateLimitError,
+    ValidationError,
+)
+from app.core.http_errors import build_error_response, normalize_http_exception
+from app.core.rate_limit import categorize_path, rate_limiter
+from app.core.startup_restore import restore_pipelines_from_bundle_store
 from app.pipeline.bundle_store import ProductionBundleStore
 from app.pipeline.orchestrator import get_pipeline_orchestrator
-from app.utils.logger import get_logger, setup_console_logging, setup_file_logging
+from app.utils.logger import (
+    get_logger,
+    setup_console_logging,
+    setup_file_logging,
+    shorten_id,
+    summarize_validation_errors,
+)
 from app.utils.request_context import (
     clear_request_context,
     get_request_context,
@@ -41,6 +59,73 @@ def should_log_request(method: str, path: str, status_code: int, duration_ms: fl
     return False
 
 
+def _ensure_request_context(request: Request) -> str:
+    existing = get_request_context()
+    request_id = existing.get("request_id")
+    if not isinstance(request_id, str) or not request_id:
+        request_id = request.headers.get("X-Request-ID") or str(uuid4())
+
+    request.state.request_id = request_id
+    client_host = request.client.host if request.client else "unknown"
+    set_request_context(
+        {
+            "request_id": request_id,
+            "method": request.method,
+            "path": request.url.path,
+            "client_ip": client_host,
+            **existing,
+        }
+    )
+    return request_id
+
+
+def _decode_bearer_subject(token: str) -> str | None:
+    if token.count(".") != 2:
+        return None
+
+    try:
+        payload = token.split(".", 2)[1]
+        padded = payload + "=" * (-len(payload) % 4)
+        decoded = base64.urlsafe_b64decode(padded.encode("utf-8"))
+        claims = json.loads(decoded.decode("utf-8"))
+    except Exception:
+        return None
+
+    for key in ("sub", "user_id", "id"):
+        value = claims.get(key)
+        if isinstance(value, (str, int)):
+            return str(value)
+    return None
+
+
+def _rate_limit_identity(request: Request) -> str:
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header.split(" ", 1)[1].strip()
+        if token:
+            subject = _decode_bearer_subject(token)
+            if subject:
+                return f"user:{subject}"
+            return f"token:{hashlib.sha256(token.encode('utf-8')).hexdigest()}"
+
+    client_host = request.client.host if request.client else "anonymous"
+    return f"ip:{client_host}"
+
+
+def _build_request_log_message(
+    *,
+    method: str,
+    path: str,
+    status_code: int,
+    duration_ms: float,
+    project_id: str | None = None,
+) -> str:
+    message = f"{method} {path} -> {status_code} ({duration_ms:.2f} ms)"
+    if project_id:
+        message = f"{message} project={shorten_id(project_id)}"
+    return message
+
+
 def should_log_handled_exception(status_code: int, error_code: str | None = None) -> bool:
     if status_code >= 500:
         return True
@@ -54,82 +139,6 @@ def should_log_handled_exception(status_code: int, error_code: str | None = None
     if status_code in {401, 404, 409, 422}:
         return False
     return True
-
-
-def _build_error_response(
-    *,
-    status_code: int,
-    code: str,
-    message: str,
-    details: Any = None,
-) -> dict[str, Any]:
-    request_id = get_request_context().get("request_id")
-    payload: dict[str, Any] = {
-        "code": code,
-        "message": message,
-        "statusCode": status_code,
-    }
-    if details not in (None, {}, []):
-        payload["details"] = details
-    if request_id:
-        payload["requestId"] = request_id
-    return payload
-
-
-def _normalize_http_exception(exc: HTTPException) -> dict[str, Any]:
-    detail = exc.detail
-    if isinstance(detail, dict):
-        return _build_error_response(
-            status_code=exc.status_code,
-            code=str(detail.get("code") or "HTTP_ERROR"),
-            message=str(detail.get("message") or detail.get("detail") or "Request failed"),
-            details=detail.get("details"),
-        )
-
-    if isinstance(detail, list):
-        return _build_error_response(
-            status_code=exc.status_code,
-            code="VALIDATION_ERROR",
-            message="Invalid request data",
-            details=detail,
-        )
-
-    message = str(detail or "Request failed")
-    lowered_message = message.lower()
-    default_code = "HTTP_ERROR"
-    if exc.status_code == 401:
-        if "credential" in lowered_message or "incorrect email or password" in lowered_message:
-            default_code = "AUTH_INVALID_CREDENTIALS"
-            message = "Incorrect email or password"
-        elif "email not verified" in lowered_message or "email_not_confirmed" in lowered_message:
-            default_code = "AUTH_EMAIL_NOT_CONFIRMED"
-        else:
-            default_code = "AUTH_INVALID_TOKEN"
-    elif exc.status_code == 403:
-        if "profile access denied" in lowered_message:
-            default_code = "AUTH_PROFILE_ACCESS_DENIED"
-        else:
-            default_code = "FORBIDDEN"
-    elif exc.status_code == 404:
-        default_code = "NOT_FOUND"
-    elif exc.status_code == 409 and "user already exists" in lowered_message:
-        default_code = "AUTH_USER_ALREADY_EXISTS"
-    elif exc.status_code == 422:
-        default_code = "VALIDATION_ERROR"
-        message = "Invalid request data"
-    elif exc.status_code >= 500:
-        default_code = "INTERNAL_ERROR"
-
-    if "invalid or expired reset token" in lowered_message:
-        default_code = "AUTH_RESET_TOKEN_EXPIRED"
-    elif "invalid token payload" in lowered_message or message == "Invalid token":
-        default_code = "AUTH_INVALID_TOKEN"
-
-    return _build_error_response(
-        status_code=exc.status_code,
-        code=default_code,
-        message=message,
-    )
 
 
 @asynccontextmanager
@@ -148,49 +157,35 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info(f"Starting {settings.APP_NAME} in {settings.APP_ENV} mode")
     logger.info("Initializing application...")
 
+    # Initialize distributed pipeline lock when Supabase is available
+    if settings.SUPABASE_SERVICE_KEY:
+        try:
+            from app.db.supabase import get_supabase
+            from app.pipeline.distributed_lock import PipelineLock
+
+            supabase_client = get_supabase()
+            if supabase_client and supabase_client.admin_client is not None:
+                get_pipeline_orchestrator().set_pipeline_lock(
+                    PipelineLock(supabase_client)
+                )
+                logger.info("Distributed pipeline lock initialized")
+        except Exception as e:
+            logger.warning(
+                "Failed to initialize distributed pipeline lock",
+                extra={"error": str(e)},
+            )
+
+    # Start periodic background eviction of stale pipeline contexts (Issue 16)
+    _eviction_task = get_pipeline_orchestrator().start_background_eviction()
+
     # Resume paused/running pipelines from bundle store
     if settings.PIPELINE_AUTO_RESUME_ON_STARTUP:
         try:
-            bundle_store = ProductionBundleStore()
-            orchestrator = get_pipeline_orchestrator()
-            restored_count = 0
-
-            for bundle in bundle_store.list_all():
-                status = bundle.get("status", {})
-                pipeline_status = status.get("status", "")
-
-                if pipeline_status in {"running", "paused", "checkpoint"}:
-                    project_id_str = bundle.get("project_id")
-                    if not project_id_str:
-                        continue
-
-                    try:
-                        from uuid import UUID
-                        project_id = UUID(project_id_str)
-                        current_phase = status.get("current_phase")
-                        phase_name = current_phase if isinstance(current_phase, str) else "ideation"
-
-                        logger.info(
-                            "Restoring pipeline from bundle store",
-                            extra={
-                                "project_id": str(project_id),
-                                "status": pipeline_status,
-                                "phase": phase_name,
-                            },
-                        )
-
-                        if pipeline_status in {"running", "checkpoint"}:
-                            await orchestrator.resume_pipeline(project_id)
-                            restored_count += 1
-                        elif pipeline_status == "paused":
-                            orchestrator._paused.add(project_id)
-                            restored_count += 1
-
-                    except Exception as e:
-                        logger.debug(
-                            "Failed to restore pipeline",
-                            extra={"project_id": project_id_str, "error": str(e)},
-                        )
+            restored_count = await restore_pipelines_from_bundle_store(
+                bundle_store=ProductionBundleStore(),
+                orchestrator=get_pipeline_orchestrator(),
+                logger=logger,
+            )
 
             if restored_count > 0:
                 logger.info(f"Restored {restored_count} pipeline(s) from bundle store")
@@ -202,6 +197,31 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     yield
 
+    import asyncio
+    from contextlib import suppress
+
+    # Cancel the background eviction task (Issue 16)
+    _eviction_task.cancel()
+    with suppress(asyncio.CancelledError):
+        await _eviction_task
+
+    # Cancel running pipeline tasks before shutting down WebSocket connections
+
+    try:
+        orchestrator = get_pipeline_orchestrator()
+        running = dict(getattr(orchestrator, "_running_pipelines", {}))
+        for project_id, task in running.items():
+            task.cancel()
+        for project_id, task in running.items():
+            with suppress(asyncio.CancelledError, Exception):
+                await task
+        logger.info(f"Cancelled {len(running)} running pipeline tasks")
+    except Exception as e:
+        logger.warning(f"Pipeline shutdown cleanup error: {e}")
+
+    from app.utils.websocket import manager as ws_manager
+
+    await ws_manager.shutdown()
     logger.info("Shutting down application...")
 
 
@@ -225,67 +245,108 @@ app.add_middleware(
 
 @app.middleware("http")
 async def request_logging_middleware(request: Request, call_next):
-    request_id = request.headers.get("X-Request-ID") or str(uuid4())
+    _ensure_request_context(request)
     started_at = time.perf_counter()
-    client_host = request.client.host if request.client else "unknown"
-    query_keys = sorted(request.query_params.keys())
-
-    set_request_context(
-        {
-            "request_id": request_id,
-            "method": request.method,
-            "path": request.url.path,
-            "client_ip": client_host,
-        }
-    )
 
     try:
         response = await call_next(request)
         duration_ms = round((time.perf_counter() - started_at) * 1000, 2)
-        update_request_context(status_code=response.status_code, duration_ms=duration_ms)
+        project_id = request.path_params.get("project_id")
+        update_request_context(
+            status_code=response.status_code,
+            duration_ms=duration_ms,
+            project_id=str(project_id) if project_id else None,
+        )
 
-        if settings.is_local_logging_simplified:
-            logger.info(f"{request.method} {request.url.path} -> {response.status_code} ({duration_ms:.2f} ms)")
-        else:
-            logger.info(
-                "Request completed",
-                extra={
-                    "query_keys": query_keys,
-                    "user_agent": request.headers.get("user-agent", "unknown"),
-                    "slow_request": should_log_request(
-                        request.method,
-                        request.url.path,
-                        response.status_code,
-                        duration_ms,
-                    ),
-                },
+        logger.info(
+            _build_request_log_message(
+                method=request.method,
+                path=request.url.path,
+                status_code=response.status_code,
+                duration_ms=duration_ms,
+                project_id=str(project_id) if project_id else None,
             )
-
-        response.headers["X-Request-ID"] = request_id
+        )
         return response
-    except Exception:
+    except Exception as exc:
         duration_ms = round((time.perf_counter() - started_at) * 1000, 2)
+        project_id = request.path_params.get("project_id")
         update_request_context(status_code=500, duration_ms=duration_ms)
-        logger.exception("Request failed")
+        logger.error(
+            "request.failed",
+            extra={
+                "method": request.method,
+                "path": request.url.path,
+                "status_code": 500,
+                "duration_ms": duration_ms,
+                "project_id": str(project_id) if project_id else None,
+                "error_type": type(exc).__name__,
+            },
+            exc_info=settings.DEBUG,
+        )
         raise
-    finally:
+
+
+@app.middleware("http")
+async def rate_limit_middleware(request: Request, call_next):
+    request_id = _ensure_request_context(request)
+    # Skip rate limiting for health checks and WebSocket
+    if request.url.path in ("/health", "/ws") or request.url.path.startswith("/ws/"):
+        return await call_next(request)
+
+    identity = _rate_limit_identity(request)
+    request.state.rate_limit_identity = identity
+    update_request_context(rate_limit_identity=identity)
+    category = categorize_path(request.url.path)
+    allowed, retry_after = await rate_limiter.check(identity, category)
+
+    if not allowed:
+        error = RateLimitError(
+            message=f"Rate limit exceeded for {category} requests",
+            retry_after=int(retry_after) + 1,
+        )
+        headers = {
+            "Retry-After": str(error.details["retry_after_seconds"]),
+            "X-Request-ID": request_id,
+        }
+        return JSONResponse(
+            status_code=error.status_code,
+            content=error.to_response(request_id),
+            headers=headers,
+        )
+
+    response = await call_next(request)
+    return response
+
+
+@app.middleware("http")
+async def request_context_middleware(request: Request, call_next):
+    request_id = _ensure_request_context(request)
+    try:
+        response = await call_next(request)
+    except Exception:
         clear_request_context()
+        raise
+
+    response.headers.setdefault("X-Request-ID", request_id)
+    clear_request_context()
+    return response
 
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     logger.error(
-        "Unhandled exception in global handler",
-        exc_info=True,
+        "request.unhandled_exception",
         extra={
             "exception_type": exc.__class__.__name__,
             "path": request.url.path,
             "method": request.method,
         },
+        exc_info=settings.DEBUG,
     )
     return JSONResponse(
         status_code=500,
-        content=_build_error_response(
+        content=build_error_response(
             status_code=500,
             code="INTERNAL_ERROR",
             message="Internal server error",
@@ -296,27 +357,26 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
 @app.exception_handler(ValueError)
 async def value_error_handler(request: Request, exc: ValueError) -> JSONResponse:
     logger.warning(
-        "Validation error handled",
-        extra={"error": str(exc), "path": request.url.path, "method": request.method},
+        "request.value_error",
+        extra={"path": request.url.path, "method": request.method, "error": str(exc)},
     )
     return JSONResponse(
         status_code=400,
-        content=_build_error_response(
+        content=build_error_response(
             status_code=400,
             code="VALIDATION_ERROR",
-            message=str(exc),
+            message="Invalid request data",
         ),
     )
 
 
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
-    log_message = "HTTP exception handled"
-    normalized = _normalize_http_exception(exc)
+    log_message = "request.http_error"
+    normalized = normalize_http_exception(exc)
     error_code = str(normalized.get("code") or "")
     extra = {
         "status_code": exc.status_code,
-        "detail": str(exc.detail),
         "path": request.url.path,
         "method": request.method,
         "error_code": error_code,
@@ -337,11 +397,11 @@ async def request_validation_exception_handler(
     exc: RequestValidationError,
 ) -> JSONResponse:
     logger.warning(
-        "Request validation failed",
+        "request.validation_failed",
         extra={
             "path": request.url.path,
             "method": request.method,
-            "errors": exc.errors(),
+            **summarize_validation_errors(exc.errors()),
         },
     )
     validation_error = ValidationError(details={"errors": exc.errors()})
@@ -363,14 +423,20 @@ async def madnis_exception_handler(request: Request, exc: MadnisMediaException) 
     }
     if should_log_handled_exception(exc.status_code, exc.error_code):
         if exc.status_code >= 500:
-            logger.error("MadnisMediaException handled", extra=extra)
+            logger.error("request.app_error", extra=extra)
         else:
-            logger.warning("MadnisMediaException handled", extra=extra)
+            logger.warning("request.app_warning", extra=extra)
     else:
-        logger.debug("MadnisMediaException handled", extra=extra)
+        logger.debug("request.app_handled", extra=extra)
+    headers: dict[str, str] = {}
+    if isinstance(exc, RateLimitError) and exc.details.get("retry_after_seconds"):
+        headers["Retry-After"] = str(exc.details["retry_after_seconds"])
+    if isinstance(exc, AuthenticationError):
+        headers["WWW-Authenticate"] = 'Bearer realm="madnis-media"'
     return JSONResponse(
         status_code=exc.status_code,
         content=exc.to_response(get_request_context().get("request_id")),
+        headers=headers or None,
     )
 
 
@@ -396,6 +462,25 @@ async def email_not_confirmed_handler(
 
 for router in api_routers:
     app.include_router(router)
+
+
+# ---------------------------------------------------------------------------
+# Sync FastAPI dependency_overrides into the module-level registry so that
+# repository factory functions (which run outside of the DI container, e.g.
+# in background tasks) can resolve overrides without reaching into
+# sys.modules["app.main"].
+# ---------------------------------------------------------------------------
+
+def _sync_dependency_overrides() -> None:
+    from app.db.repository import register_repository_override
+    from app.db.supabase import register_supabase_override
+
+    for factory, override in app.dependency_overrides.items():
+        register_repository_override(factory, override)
+        register_supabase_override(factory, override)
+
+
+_sync_dependency_overrides()
 
 
 @app.get("/health")

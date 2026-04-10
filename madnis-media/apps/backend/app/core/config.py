@@ -3,7 +3,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Get the backend directory for absolute paths
@@ -21,7 +21,7 @@ class Settings(BaseSettings):
 
     APP_NAME: str = "Madnis Media"
     APP_ENV: str = "development"
-    DEBUG: bool = True
+    DEBUG: bool = False
     SECRET_KEY: str = "your-secret-key-here"
     API_KEY_HEADER: str = "X-API-Key"
 
@@ -39,7 +39,9 @@ class Settings(BaseSettings):
 
     STORAGE_TYPE: str = "local"
     STORAGE_PATH: str = "./storage"
-    STORAGE_URL: str = ""  # Base URL for serving storage files (e.g., http://localhost:8000/storage)
+    STORAGE_URL: str = (
+        ""  # Base URL for serving storage files (e.g., http://localhost:8000/storage)
+    )
     SUPABASE_STORAGE_BUCKET: str = "assets"
 
     CORS_ORIGINS: list[str] = ["http://localhost:3000", "http://localhost:5173"]
@@ -84,6 +86,11 @@ class Settings(BaseSettings):
     # Set high enough for complex prompts but low enough to detect hangs
     AI_AGENT_CALL_TIMEOUT: float = 180.0
 
+    # Per-phase agent timeouts (fall back to AI_AGENT_CALL_TIMEOUT when unset)
+    AI_AGENT_IDEATION_TIMEOUT: float = 60.0
+    AI_AGENT_SCRIPT_TIMEOUT: float = 300.0
+    AI_AGENT_QC_TIMEOUT: float = 120.0
+
     # ======================================================================
     # Media Generation Providers (Video / Audio / Assembly)
     # ======================================================================
@@ -125,12 +132,17 @@ class Settings(BaseSettings):
     ASSEMBLY_MUSIC_DUCK_THRESHOLD: float = 0.02
     ASSEMBLY_MUSIC_DUCK_RATIO: float = 8.0
 
+    # Failover timeout for video generation provider cascade
+    VIDEO_FAILOVER_TIMEOUT: float = 20.0
+
     # ======================================================================
     # Pipeline Thresholds & QC Configuration
     # ======================================================================
 
     # QC Toggle - when False, skip QC evaluation entirely for faster generation
     QC_ENABLED: bool = False
+    PROJECT_DEFAULT_QC_REQUIRED: bool = False
+    PROJECT_DEFAULT_REQUIRE_APPROVAL: bool = False
 
     # Ideation confidence threshold (0.0-1.0)
     IDEATION_CONFIDENCE_THRESHOLD: float = 0.7
@@ -148,10 +160,15 @@ class Settings(BaseSettings):
     PIPELINE_AUDIO_CONCURRENCY: int = 6
     PIPELINE_SHOT_EXPANSION_CONCURRENCY: int = 3
 
+    # Overall pipeline timeout (seconds) – the entire phase iteration loop
+    # is wrapped in asyncio.wait_for() with this value.  Default: 1 hour.
+    PIPELINE_OVERALL_TIMEOUT: float = 3600.0
+
     # Auto-resume on startup
     PIPELINE_AUTO_RESUME_ON_STARTUP: bool = True
 
-    # Auto-approve checkpoints - when True, pipeline runs without manual approval
+    # Legacy global auto-approve flag. Per-project require_approval now controls
+    # human gates, but this remains a compatibility override.
     PIPELINE_AUTO_APPROVE_CHECKPOINTS: bool = False
 
     # ======================================================================
@@ -167,6 +184,9 @@ class Settings(BaseSettings):
     LOG_FILE_LEVEL: str = "INFO"
     LOG_DEFAULT_MODE: str = "concise"
     LOG_REQUEST_SLOW_MS: int = 2000
+    LOG_TRACEBACK_MODE: str = "concise"  # "concise" or "verbose"
+    LOG_TRACEBACK_MAX_FRAMES: int = 10  # 0 = unlimited
+    LOG_TRACEBACK_SHOW_LOCALS: bool = False
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
@@ -177,6 +197,17 @@ class Settings(BaseSettings):
             except json.JSONDecodeError:
                 return [origin.strip() for origin in v.split(",")]
         return v
+
+    @model_validator(mode="after")
+    def validate_security_defaults(self) -> "Settings":
+        if self.SECRET_KEY in ("your-secret-key-here", "changeme", "secret", ""):
+            if self.APP_ENV == "production":
+                raise ValueError("SECRET_KEY must be set to a strong random value in production")
+        if self.APP_ENV == "production" and not self.SUPABASE_URL:
+            raise ValueError("SUPABASE_URL must be configured in production")
+        if self.APP_ENV == "production" and not self.SUPABASE_KEY:
+            raise ValueError("SUPABASE_KEY must be configured in production")
+        return self
 
     @property
     def is_development(self) -> bool:

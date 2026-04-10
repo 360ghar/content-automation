@@ -1,4 +1,3 @@
-version: '3.8'
 services:
   backend:
     build:
@@ -12,6 +11,8 @@ services:
       - SUPABASE_SERVICE_KEY=${SUPABASE_SERVICE_KEY}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_BASE_URL=${OPENAI_BASE_URL}
+      - UV_PROJECT_ENVIRONMENT=/opt/venv
+    command: uv run --locked --extra dev uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
     volumes:
       - ./apps/backend:/app
       - ./storage:/app/storage

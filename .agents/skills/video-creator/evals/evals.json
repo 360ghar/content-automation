@@ -1,0 +1,62 @@
+{
+  "skill_name": "video-creator",
+  "evals": [
+    {
+      "id": 0,
+      "name": "verified-from-your-sofa",
+      "prompt": "Create a 15-second vertical Instagram Reel for 360 Ghar, India’s VR-first way to find a home. Show a young professional in Gurugram swiping through fresh verified listings, entering a studio-quality 360° virtual walkthrough from the sofa, and booking an in-app property visit. Modern, trustworthy, tech-forward commercial style with clean white and light-grey spaces and bold orange brand accents. Focus on verified listings, no misleading posts, and the ability to shortlist confidently from home. Prompts-only mode, no API keys.",
+      "expected_output": "A seeker-focused social ad package with creative_brief.json, master_script.json, style_guide.json, README, organized prompts for a 4-5 shot reel, a main buyer or tenant character, verified apartment visuals, per-shot bundles, and all prompt files using the 8-component framework.",
+      "files": [],
+      "assertions": [
+        {"name": "project_structure_complete", "type": "programmatic", "description": "All required top-level files exist"},
+        {"name": "prompts_directory_complete", "type": "programmatic", "description": "All 7 prompt subdirectories exist with files"},
+        {"name": "shots_directory_exists", "type": "programmatic", "description": "Per-shot bundles created"},
+        {"name": "master_script_valid_json", "type": "programmatic", "description": "master_script.json is valid with required keys"},
+        {"name": "shot_durations_sum", "type": "programmatic", "description": "Durations sum within 10% of 15s"},
+        {"name": "character_refs_match_script", "type": "programmatic", "description": "Character prompts match script"},
+        {"name": "location_refs_match_script", "type": "programmatic", "description": "Location prompts match script"},
+        {"name": "8_component_framework_used", "type": "programmatic", "description": "Prompts use 8-component headers"},
+        {"name": "negative_prompts_present", "type": "programmatic", "description": "Negative prompt sections exist"},
+        {"name": "character_consistency", "type": "programmatic", "description": "Character descriptions consistent across files"}
+      ]
+    },
+    {
+      "id": 1,
+      "name": "list-with-zero-upfront",
+      "prompt": "Make a 30-second 16:9 commercial for 360 Ghar targeting property owners in Gurugram. Emphasize zero upfront fees, doorstep property visits by the 360 Ghar team, documentation support, studio-quality photography plus 360 walkthrough creation, a dedicated Relationship Manager, and fewer wasted site visits because only serious buyers and tenants shortlist after virtual tours. Professional, reassuring, premium service tone with clean commercial realism and orange-led brand accents. Prompts-only mode, no API keys.",
+      "expected_output": "An owner-service commercial package with multiple characters, multiple workflow moments, 5-7 shots, dialogue prompts, a polished trust-first style guide, music and SFX prompts, and complete structured prompt files.",
+      "files": [],
+      "assertions": [
+        {"name": "project_structure_complete", "type": "programmatic", "description": "All required top-level files exist"},
+        {"name": "prompts_directory_complete", "type": "programmatic", "description": "All 7 prompt subdirectories exist with files"},
+        {"name": "shots_directory_exists", "type": "programmatic", "description": "Per-shot bundles created"},
+        {"name": "master_script_valid_json", "type": "programmatic", "description": "master_script.json is valid with required keys"},
+        {"name": "shot_durations_sum", "type": "programmatic", "description": "Durations sum within 10% of 60s"},
+        {"name": "character_refs_match_script", "type": "programmatic", "description": "Character prompts match script"},
+        {"name": "location_refs_match_script", "type": "programmatic", "description": "Location prompts match script"},
+        {"name": "8_component_framework_used", "type": "programmatic", "description": "Prompts use 8-component headers"},
+        {"name": "negative_prompts_present", "type": "programmatic", "description": "Negative prompt sections exist"},
+        {"name": "character_consistency", "type": "programmatic", "description": "Character descriptions consistent across files"}
+      ]
+    },
+    {
+      "id": 2,
+      "name": "what-you-see-is-what-you-get",
+      "prompt": "Create a 60-second 16:9 brand film and explainer for 360 Ghar, India’s VR-first way to find a home, currently serving Gurugram. Contrast the chaos of fake listings, duplicate posts, and wasted visits with 360 Ghar’s verified, studio-quality 360° walkthroughs, exact property details, map-based discovery, direct owner connections, and in-app visit scheduling. Speak to both home seekers and property owners. Tone: authoritative, transparent, helpful, and modern. Visual style: cinematic-commercial hybrid with authentic interiors, clean white and light-grey base, and vibrant orange brand accents. Prompts-only mode, no API keys.",
+      "expected_output": "A brand-trust explainer package with structured briefs, a multi-scene master script, 6-8 shots covering seekers and owners, dialogue/music/SFX prompts, per-shot bundles, and complete 8-component prompt files.",
+      "files": [],
+      "assertions": [
+        {"name": "project_structure_complete", "type": "programmatic", "description": "All required top-level files exist"},
+        {"name": "prompts_directory_complete", "type": "programmatic", "description": "All 7 prompt subdirectories exist with files"},
+        {"name": "shots_directory_exists", "type": "programmatic", "description": "Per-shot bundles created"},
+        {"name": "master_script_valid_json", "type": "programmatic", "description": "master_script.json is valid with required keys"},
+        {"name": "shot_durations_sum", "type": "programmatic", "description": "Durations sum within 10% of 30s"},
+        {"name": "character_refs_match_script", "type": "programmatic", "description": "Character prompts match script"},
+        {"name": "location_refs_match_script", "type": "programmatic", "description": "Location prompts match script"},
+        {"name": "8_component_framework_used", "type": "programmatic", "description": "Prompts use 8-component headers"},
+        {"name": "negative_prompts_present", "type": "programmatic", "description": "Negative prompt sections exist"},
+        {"name": "character_consistency", "type": "programmatic", "description": "Character descriptions consistent across files"}
+      ]
+    }
+  ]
+}

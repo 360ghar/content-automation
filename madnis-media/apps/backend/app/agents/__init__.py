@@ -6,13 +6,19 @@ from app.agents.schemas import (
     CreativeBrief,
     IdeaDocument,
 )
-from app.agents.script import ScriptAgent, ScriptGenerationState, StreamHandler
+from app.agents.script import (
+    ScriptAgent,
+    ScriptGenerationState,
+    StreamHandler,
+    StructuredOutputValidationError,
+)
 
 __all__ = [
     "IdeationAgent",
     "ScriptAgent",
     "ScriptGenerationState",
     "StreamHandler",
+    "StructuredOutputValidationError",
     "QCAgent",
     "QCResult",
     "IdeaDocument",

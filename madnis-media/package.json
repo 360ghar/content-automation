@@ -14,16 +14,21 @@
     "build": "npm run build -w madnis-frontend",
     "lint": "npm run lint -w madnis-frontend",
     "test": "npm run test -w madnis-frontend",
-    "setup:backend": "cd apps/backend && python -m venv venv && source venv/bin/activate && pip install -r requirements.txt",
+    "harness:backend": "node scripts/harness/run.js backend",
+    "harness:frontend": "node scripts/harness/run.js frontend",
+    "harness:smoke": "node scripts/harness/run.js smoke",
+    "harness:changed": "node scripts/harness/run.js changed",
+    "harness:drift": "node scripts/harness/drift.js",
+    "setup:backend": "cd apps/backend && uv sync --locked --extra dev",
     "supabase:start": "supabase start",
     "supabase:stop": "supabase stop",
     "supabase:migrate": "supabase migration up",
-    "db:migrate": "../scripts/supabase-migrate.sh up",
-    "db:migrate:python": "python3 ../scripts/migrate.py up",
-    "db:status": "../scripts/supabase-migrate.sh status",
-    "db:verify": "../scripts/verify-migrations.sh",
-    "db:create": "../scripts/supabase-migrate.sh create",
-    "db:reset": "../scripts/supabase-migrate.sh reset"
+    "db:migrate": "./scripts/supabase-migrate.sh up",
+    "db:migrate:python": "python3 ./scripts/migrate.py up",
+    "db:status": "./scripts/supabase-migrate.sh status",
+    "db:verify": "./scripts/verify-migrations.sh",
+    "db:create": "./scripts/supabase-migrate.sh create",
+    "db:reset": "./scripts/supabase-migrate.sh reset"
   },
   "devDependencies": {
     "turbo": "^2.0.0"

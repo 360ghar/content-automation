@@ -81,11 +81,11 @@ export interface PipelineStatusResponse {
 }
 
 export interface ChatStreamResponse {
-  type: 'content' | 'idea_document' | 'confidence_scores' | 'error' | 'done'
+  type: 'content' | 'message' | 'idea_document' | 'confidence_scores' | 'error' | 'done'
   content?: string
   document?: import('./models').IdeaDocument
   scores?: import('./models').ConfidenceScores
-  message?: string
+  message?: import('./models').ChatMessage
 }
 
 export interface UploadResponse {

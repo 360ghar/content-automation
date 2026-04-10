@@ -27,6 +27,7 @@ Sample request format:
 """
 
 import asyncio
+import base64
 import logging
 import random
 import time
@@ -177,6 +178,29 @@ def get_default_provider() -> AIProvider:
 # =============================================================================
 # AI PROVIDER SERVICE
 # =============================================================================
+
+
+def _detect_image_mime(raw_b64: str) -> str:
+    """Detect image MIME type from base64-encoded magic bytes.
+
+    Falls back to ``image/png`` when the format cannot be determined,
+    which is safer than assuming JPEG because PNG handles transparency
+    and is widely supported.
+    """
+    try:
+        header = base64.b64decode(raw_b64[:12], validate=True)
+    except Exception:
+        return "image/png"
+
+    if header[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if header[:2] == b"\xff\xd8":
+        return "image/jpeg"
+    if header[:4] == b"RIFF" and header[8:12] == b"WEBP":
+        return "image/webp"
+    if header[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return "image/png"
 
 
 class AIProviderService:
@@ -591,8 +615,9 @@ class AIProviderService:
         for img in images:
             # Ensure we have a proper data URL
             if not img.startswith("data:") and not img.startswith("http"):
-                # Assume JPEG if no prefix, but try to detect
-                img = f"data:image/jpeg;base64,{img}"
+                # Detect actual image format from magic bytes instead of assuming JPEG
+                mime = _detect_image_mime(img)
+                img = f"data:{mime};base64,{img}"
 
             content.append({"type": "image_url", "image_url": {"url": img}})
 
@@ -628,7 +653,8 @@ class AIProviderService:
         if reference_image:
             # Image-to-image: include reference image with the prompt
             if not reference_image.startswith("data:") and not reference_image.startswith("http"):
-                reference_image = f"data:image/jpeg;base64,{reference_image}"
+                mime = _detect_image_mime(reference_image)
+                reference_image = f"data:{mime};base64,{reference_image}"
 
             content: List[Dict[str, Any]] = [
                 {"type": "image_url", "image_url": {"url": reference_image}},

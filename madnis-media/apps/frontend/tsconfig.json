@@ -18,7 +18,8 @@
     "baseUrl": ".",
     "paths": {
       "@/*": ["./src/*"],
-      "@madnis-media/shared": ["../../packages/shared/src"]
+      "@madnis-media/shared": ["../../packages/shared/src"],
+      "@madnis-media/contracts": ["../../packages/contracts/src"]
     }
   },
   "include": ["src"],
