@@ -88,6 +88,9 @@ class BaseRepository(ABC, Generic[ModelType]):
         In background / pipeline tasks where no request context is available,
         the admin client is used so that operations do not fail due to an
         expired or missing user access token.
+        
+        SECURITY NOTE: Token validation failures now raise an exception instead
+        of silently falling back to admin client, preventing RLS bypass attacks.
         """
         request_context = get_request_context()
         has_request_context = bool(request_context.get("request_id"))
@@ -99,13 +102,18 @@ class BaseRepository(ABC, Generic[ModelType]):
             if isinstance(access_token, str) and access_token:
                 try:
                     client = self._supabase.create_user_scoped_client(access_token)
-                except Exception:
-                    logger.warning(
+                except Exception as e:
+                    logger.error(
                         "Failed to build request-scoped Supabase client; "
-                        "falling back to admin for background task",
-                        extra={"table": self._table_name},
+                        "aborting operation to prevent RLS bypass",
+                        extra={"table": self._table_name, "error": str(e)},
                     )
-                    client = self.admin_client
+                    raise RepositoryError(
+                        message="Authentication token validation failed",
+                        operation="token_validation",
+                        table=self._table_name,
+                        details={"error": str(e)},
+                    ) from e
             else:
                 # No access token available (either inside a request handler
                 # without a token, or in a background task with no context).
