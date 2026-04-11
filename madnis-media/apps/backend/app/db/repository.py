@@ -716,25 +716,45 @@ class ChatRepository(BaseRepository[dict[str, Any]]):
             return self.client.table("chat_messages")
 
     async def _select_with_fallback(self, query_factory):
+        # Local import keeps the top of the module free of app.core.exceptions
+        # to avoid a circular dependency at import time.
+        from app.core.exceptions import MadnisMediaException
+
         try:
             return await self._execute(query_factory(self._conversation_table()))
+        except MadnisMediaException:
+            # Framework exceptions (AuthenticationError in particular) must
+            # propagate unchanged — falling back to the legacy table would
+            # route the query through admin_client and silently elevate
+            # privileges, re-introducing the exact P0 that the _table()
+            # refactor removed.  Only PostgREST-level errors should trigger
+            # the legacy-table fallback.
+            raise
         except Exception:
             self._log_debug("Falling back to legacy chat table for select")
             return await self._execute(query_factory(self._legacy_chat_table()))
 
     async def _insert_with_fallback(self, data: dict[str, Any]):
+        from app.core.exceptions import MadnisMediaException
+
         try:
             return await self._execute(self._conversation_table().insert(data))
+        except MadnisMediaException:
+            raise
         except Exception:
             self._log_debug("Falling back to legacy chat table for insert")
             return await self._execute(self._legacy_chat_table().insert(data))
 
     async def _delete_with_fallback(self, project_id: UUID):
+        from app.core.exceptions import MadnisMediaException
+
         try:
             await self._execute(
                 self._conversation_table().delete().eq("project_id", str(project_id))
             )
             return
+        except MadnisMediaException:
+            raise
         except Exception:
             self._log_debug(
                 "Falling back to legacy chat table for delete", project_id=str(project_id)
@@ -1127,29 +1147,44 @@ class AssetRepository(BaseRepository[dict[str, Any]]):
         if failures:
             failed_ids = [str(aid) for aid, _ in failures]
             first_error = failures[0][1]
-            # ``_log_exception`` re-raises MadnisMediaException subclasses
-            # (auth, not-found, etc.) so their HTTP status codes are
-            # preserved.  Other exceptions are logged with an explicit
-            # ``exc_info`` tuple so traceback is retained even though we
-            # are outside the original ``except`` context.
-            self._log_exception(
-                "batch_update_status",
+            error: Exception = (
                 first_error
                 if isinstance(first_error, Exception)
-                else RuntimeError(str(first_error)),
-                asset_count=len(asset_ids),
-                failed_count=len(failures),
-                succeeded_count=len(successes),
-                status=status_value,
-                failed_ids=failed_ids,
+                else RuntimeError(str(first_error))
+            )
+            # Log directly here instead of calling ``_log_exception`` so
+            # that the batch-scoped details (failed_count, succeeded_count,
+            # failed_ids) are captured in the repository log AND the
+            # caller always receives a batch-level RepositoryError with
+            # those counts.  Routing through ``_log_exception`` would
+            # re-raise framework exceptions like AuthenticationError
+            # before the ``raise self._repository_error(...)`` below
+            # could fire, which would hide the partial-success state from
+            # the caller.  The ``from error`` chain keeps the original
+            # framework exception visible via ``__cause__`` for debugging.
+            logger.error(
+                "Repository batch operation failed",
+                extra={
+                    "table": self._table_name,
+                    "operation": "batch_update_status",
+                    "asset_count": len(asset_ids),
+                    "failed_count": len(failures),
+                    "succeeded_count": len(successes),
+                    "status": status_value,
+                    "failed_ids": failed_ids,
+                    "error": str(error),
+                    "error_type": type(error).__name__,
+                },
+                exc_info=(type(error), error, error.__traceback__),
             )
             raise self._repository_error(
                 "batch_update_status",
                 asset_count=len(asset_ids),
                 failed_count=len(failures),
                 succeeded_count=len(successes),
+                failed_ids=failed_ids,
                 status=status_value,
-            ) from (first_error if isinstance(first_error, Exception) else None)
+            ) from error
 
         return successes
 

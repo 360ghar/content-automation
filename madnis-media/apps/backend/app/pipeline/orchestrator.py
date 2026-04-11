@@ -1895,15 +1895,23 @@ class PipelineOrchestrator:
                     if exc is not None:
                         raise exc
             finally:
-                # Defensive: guarantee the heartbeat task is cancelled
-                # even on unexpected exit paths so we never leak a
-                # long-running background coroutine.
-                if heartbeat_task is not None and not heartbeat_task.done():
-                    heartbeat_task.cancel()
-                    try:
-                        await heartbeat_task
-                    except (asyncio.CancelledError, Exception):
-                        pass
+                # Defensive: guarantee BOTH the phase task and the
+                # heartbeat task are cancelled on every exit path,
+                # including when ``_run_pipeline`` itself is cancelled
+                # externally (user cancel, shutdown, timeout re-raised
+                # from outside).  Without cancelling ``phase_task``, a
+                # cancelled ``_run_pipeline`` would leak the phase loop
+                # into the background where it would continue executing
+                # and writing state long after the orchestrator thinks
+                # the pipeline has stopped — exactly the kind of
+                # concurrent execution P0-1 exists to prevent.
+                for task in (phase_task, heartbeat_task):
+                    if task is not None and not task.done():
+                        task.cancel()
+                        try:
+                            await task
+                        except (asyncio.CancelledError, Exception):
+                            pass
 
         except asyncio.TimeoutError:
             logger.error(
