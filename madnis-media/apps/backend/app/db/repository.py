@@ -138,21 +138,23 @@ class BaseRepository(ABC, Generic[ModelType]):
             logger.info(message, extra={"table": self._table_name, **extra})
 
     def _log_exception(self, operation: str, error: Exception, **extra: Any) -> None:
-        """Log a repository exception, or re-raise framework exceptions.
+        """Log a repository exception, or log-and-re-raise framework exceptions.
 
         Every ``except Exception as e:`` in this file wraps the exception in a
         generic :class:`RepositoryError` (HTTP 500).  That is correct for
         PostgREST errors and network faults, but wrong for our own framework
         exceptions (:class:`AuthenticationError`, :class:`NotFoundError`,
         etc.) which already carry a meaningful HTTP status code.  If the
-        error is a :class:`MadnisMediaException`, we re-raise it immediately
-        so it propagates through the generic handler unchanged and reaches
-        the FastAPI exception middleware with its original status code.
+        error is a :class:`MadnisMediaException`, we log it as a warning
+        (preserving operation context and batch details like
+        ``failed_count``) and then re-raise it so it propagates through the
+        generic handler unchanged and reaches the FastAPI exception
+        middleware with its original status code.
 
-        We use :func:`logger.error` with an explicit ``exc_info`` tuple
-        instead of :func:`logger.exception` so that traceback information is
-        preserved even when this helper is called outside an active ``except``
-        block (for example, from
+        We use :func:`logger.error` / :func:`logger.warning` with an explicit
+        ``exc_info`` tuple instead of :func:`logger.exception` so that
+        traceback information is preserved even when this helper is called
+        outside an active ``except`` block (for example, from
         :meth:`AssetRepository.batch_update_status` which gathers exceptions
         via ``asyncio.gather(return_exceptions=True)``).
         """
@@ -161,6 +163,21 @@ class BaseRepository(ABC, Generic[ModelType]):
         from app.core.exceptions import MadnisMediaException
 
         if isinstance(error, MadnisMediaException):
+            # Log at WARNING so the repository layer still captures the
+            # operation context and any batch details supplied by the
+            # caller (failed_count, succeeded_count, failed_ids, etc.)
+            # before the exception escapes.  Without this step framework
+            # exceptions would vanish from repository-level logs entirely.
+            logger.warning(
+                "Repository operation interrupted by framework exception",
+                extra={
+                    "table": self._table_name,
+                    "operation": operation,
+                    "error": str(error),
+                    "error_type": type(error).__name__,
+                    **extra,
+                },
+            )
             raise error
 
         logger.error(

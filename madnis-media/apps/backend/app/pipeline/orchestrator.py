@@ -1306,6 +1306,31 @@ class PipelineOrchestrator:
                         if project_id in self._cancelled:
                             return
 
+                    # Assert that this instance still owns the distributed
+                    # pipeline lock before starting any phase work.  Without
+                    # this, a long-running pipeline that stalled past
+                    # ``LOCK_STALE_SECONDS`` could have its lock reclaimed by
+                    # another instance and then resume executing concurrently
+                    # with the new owner (the original P0-1 concern).  A
+                    # check between phases is not a continuous heartbeat —
+                    # phases can run for minutes — but it guarantees the
+                    # pipeline cannot begin a *new* phase without verifying
+                    # lock ownership.  PipelineLockLost is a
+                    # ``MadnisMediaException`` subclass so the generic
+                    # ``except Exception`` handler further down catches it
+                    # and routes through the existing failure path.
+                    #
+                    # Guarded by ``_lock_held`` so unit tests that call
+                    # ``_run_pipeline`` directly (bypassing the acquire
+                    # path in ``start_pipeline_for_project``) do not trip a
+                    # spurious ``PipelineLockLost`` — only real runs that
+                    # actually acquired the lock are checked.
+                    if (
+                        self._pipeline_lock is not None
+                        and project_id in self._lock_held
+                    ):
+                        await self._pipeline_lock.assert_owned(project_id)
+
                     phase_name = self._phase_to_name(current_phase)
                     logger.info(
                         "Pipeline phase started",
