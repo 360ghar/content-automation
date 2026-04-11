@@ -28,10 +28,10 @@ Each finding below carries an explicit `Status:` label so readers can tell at a 
 
 | # | Severity | Short title | Status |
 |---|---|---|---|
-| P0-1 | P0 | Distributed lock heartbeat silent takeover | **fixed** (heartbeat returns bool; stale-window tracking; `PipelineLockLost`; orchestrator calls `assert_owned()` at every phase boundary — continuous background heartbeat is a follow-up) |
+| P0-1 | P0 | Distributed lock heartbeat silent takeover | **fixed** (heartbeat returns bool; stale-window tracking; `PipelineLockLost`; orchestrator asserts ownership at every phase boundary AND runs a background `_lock_heartbeat_loop` that polls `assert_owned()` every `LOCK_STALE_SECONDS/3` seconds during `_run_pipeline`, wired into the phase loop via `asyncio.wait` so a lock-loss cancels the pipeline mid-phase) |
 | P0-2 | P0 | `shots.location_id` dangling FK | **fixed** (migration 009 compound FK with PG15 `ON DELETE SET NULL (location_id)`) |
 | P0-3 | P0 | Silent admin-client privilege elevation | **fixed** (`_table()` raises `AuthenticationError`) |
-| P0-4 | P0 | `batch_update_status` partial failure | **fixed** (per-row with `return_exceptions=True` + partial-success contract) |
+| P0-4 | P0 | `batch_update_status` partial failure | **partial** (caller-observable atomicity via `return_exceptions=True` + raise-on-any-failure; SQL-level atomicity still requires a Supabase RPC that wraps the per-row update in one statement) |
 | P1-5 | P1 | `service_role` append-only bypass | **fixed** (migration 009 scopes service_role to `SELECT + INSERT`) |
 | P1-6 | P1 | `metadata` param overwrites `master_script` | **fixed** (parameter renamed, all callers + fakes updated) |
 | P1-7 | P1 | Wrong default `VITE_WS_URL` port | **fixed** (derives from `VITE_API_URL`, normalizes `/ws` suffix) |

@@ -32,7 +32,7 @@ _Shared context for all subsequent review waves. Produced by Wave 0 Explore agen
   - Rate limiting (main.py:290–319) — per-user-id / IP; skips `/health`, `/ws/*`
   - Request context (main.py:322–333) — tracks request_id, adds `X-Request-ID`
 - Exception handlers (main.py:336–461): ValueError → HTTPException → RequestValidationError → MadnisMediaException → EmailNotConfirmedError
-- Routers mounted (main.py:463–464): auth, projects, chat, pipeline, assets, shots, export, billing, generation, ws (9 routers + ws)
+- Routers mounted (main.py:463–464): auth, projects, chat, pipeline, assets, shots, export, billing, generation, ws (10 total: 9 HTTP + 1 WS). `access.py` is a helper module (`ensure_project_access`), not a router.
 
 ### Frontend (`apps/frontend/src/main.tsx`)
 - React 18 root render with provider stack: ErrorBoundary → ThemeProvider → QueryClientProvider → App → Toaster
@@ -92,7 +92,7 @@ UI dashboard types (Shot, Asset, Phase, Prompt, AudioTrack, Activity, Dialogue).
 - `npm run build` / `npm run lint` / `npm run test` (test = tsc --noEmit)
 - `npm run harness:backend` — pytest bundles
 - `npm run harness:frontend` — eslint + tsc + boundary-state suites
-- `npm run harness:smoke` — persistent smoke (requires RUN_PERSISTENT_SMOKE=1, TEST_AUTH_TOKEN, TEST_PROJECT_ID)
+- `npm run harness:smoke` — persistent smoke (requires setting `RUN_PERSISTENT_SMOKE=1`, `TEST_AUTH_TOKEN`, and `TEST_PROJECT_ID` in the env)
 - `npm run harness:changed -- <paths>` — selective
 - `npm run harness:drift` — surface consistency
 - `npm run db:migrate`, `npm run db:verify`, `npm run supabase:start`
@@ -154,7 +154,7 @@ UI dashboard types (Shot, Asset, Phase, Prompt, AudioTrack, Activity, Dialogue).
 madnis-media/
 ├── apps/
 │   ├── backend/app/
-│   │   ├── api/routes/         # 11 routers (incl. ws, access)
+│   │   ├── api/routes/         # 10 routers (9 HTTP + ws); access.py is a helper
 │   │   ├── core/               # config, exceptions, rate_limit, security
 │   │   ├── pipeline/           # orchestrator, phases, bundle_store, distributed_lock
 │   │   ├── agents/             # IdeationAgent, ScriptAgent, QCAgent

@@ -168,6 +168,9 @@ class BaseRepository(ABC, Generic[ModelType]):
             # caller (failed_count, succeeded_count, failed_ids, etc.)
             # before the exception escapes.  Without this step framework
             # exceptions would vanish from repository-level logs entirely.
+            # Use explicit exc_info so the traceback is preserved even
+            # when this helper is called outside an active ``except``
+            # block (see the docstring above).
             logger.warning(
                 "Repository operation interrupted by framework exception",
                 extra={
@@ -177,6 +180,7 @@ class BaseRepository(ABC, Generic[ModelType]):
                     "error_type": type(error).__name__,
                     **extra,
                 },
+                exc_info=(type(error), error, error.__traceback__),
             )
             raise error
 
@@ -882,18 +886,25 @@ class AssetRepository(BaseRepository[dict[str, Any]]):
             ) from e
 
     async def get_project_stats(self, project_id: UUID) -> dict[str, Any]:
-        """Return aggregate asset stats without loading full records."""
+        """Return aggregate asset stats without loading full records.
+
+        The ``assets`` table has no top-level ``status`` column — asset
+        state is stored as the derived ``approved`` boolean plus a nested
+        ``metadata.status`` key (see :meth:`update_asset` and
+        :func:`map_asset_row`).  The previous implementation selected
+        ``status`` which would return an empty column for every row
+        (PostgREST returns the row with just the requested fields, so
+        ``row.get("status")`` was always ``None`` and ``approved`` was
+        always 0).  We now select ``approved`` directly.
+        """
         self._log_debug("Fetching asset stats", project_id=str(project_id))
         try:
             response = await self._execute(
-                self._table().select("status").eq("project_id", str(project_id))
+                self._table().select("approved").eq("project_id", str(project_id))
             )
-            total = len(response.data)
-            approved = sum(
-                1
-                for row in response.data
-                if row.get("status") in {"approved", "complete", "completed"}
-            )
+            rows = response.data or []
+            total = len(rows)
+            approved = sum(1 for row in rows if row.get("approved") is True)
             return {
                 "total_assets": total,
                 "approved_assets": approved,
@@ -1070,11 +1081,24 @@ class AssetRepository(BaseRepository[dict[str, Any]]):
 
         Returns the list of successfully-updated asset dicts **only if
         every update succeeded**.  If any update failed this method raises
-        :class:`RepositoryError` with the first error as the cause.  This
-        matches the historical all-or-raise contract that callers already
-        rely on, while eliminating the fail-fast race.  Callers that need
-        partial-success semantics should call :meth:`update_asset` per row
-        directly and handle failures explicitly.
+        :class:`RepositoryError` with the first error as the cause,
+        including ``succeeded_count`` and ``failed_count`` in the error
+        details so callers can reconcile.
+
+        **IMPORTANT — atomicity caveat.** This method is atomic at the
+        *caller-observable* level (the caller either sees a full success
+        or an error — never a partially-populated return value), but it
+        is **not** atomic at the SQL level: each per-row update commits
+        as a separate PostgREST request.  When this method raises, some
+        asset rows may already have been written.  A truly atomic
+        alternative requires a Supabase RPC function that wraps the
+        logic in a single ``UPDATE`` statement using ``jsonb_set`` on
+        the metadata column; until such an RPC is added, callers of
+        this method that need strict rollback semantics must run their
+        own reconciliation pass after catching
+        :class:`RepositoryError`.  Callers that want partial-success
+        semantics should call :meth:`update_asset` per row directly and
+        handle failures explicitly.
         """
         self._log_info(
             "Batch updating asset status", asset_count=len(asset_ids), status=status_value
@@ -1521,12 +1545,31 @@ class PipelinePromptRepository(BaseRepository[dict[str, Any]]):
             ) from e
 
     async def delete_by_project(self, project_id: UUID) -> None:
-        """Delete all prompts for a project (used during cleanup)."""
+        """Delete all prompts for a project (used during cleanup).
+
+        This is a best-effort cleanup path — failures are logged and
+        swallowed.  We deliberately do NOT call ``self._log_exception``
+        because that helper re-raises framework exceptions
+        (``AuthenticationError`` etc.) to preserve HTTP status codes on
+        the request path.  For this cleanup method we want strict
+        fire-and-forget semantics, so we log directly with an explicit
+        ``exc_info`` tuple and never re-raise.
+        """
         self._log_info("Deleting pipeline prompts", project_id=str(project_id))
         try:
             await self._execute(self._table().delete().eq("project_id", str(project_id)))
         except Exception as e:
-            self._log_exception("delete_by_project", e, project_id=str(project_id))
+            logger.warning(
+                "Repository cleanup failed (swallowed)",
+                extra={
+                    "table": self._table_name,
+                    "operation": "delete_by_project",
+                    "project_id": str(project_id),
+                    "error": str(e),
+                    "error_type": type(e).__name__,
+                },
+                exc_info=(type(e), e, e.__traceback__),
+            )
             # Don't raise - this is cleanup
 
 

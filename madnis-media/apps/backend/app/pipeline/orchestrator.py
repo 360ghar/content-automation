@@ -1247,6 +1247,40 @@ class PipelineOrchestrator:
     def is_cancelled(self, project_id: UUID) -> bool:
         return project_id in self._cancelled
 
+    async def _lock_heartbeat_loop(self, project_id: UUID) -> None:
+        """Periodically assert ownership of the distributed pipeline lock.
+
+        Runs as a background task alongside ``_phase_loop`` for the
+        duration of a pipeline run.  Wakes up every
+        ``LOCK_STALE_SECONDS // 3`` seconds (~100s with the default
+        300s stale window) and calls
+        ``self._pipeline_lock.assert_owned(project_id)``.  If another
+        instance has reclaimed the lock the call raises
+        :class:`PipelineLockLost` which propagates out of this coroutine,
+        causing the enclosing ``asyncio.wait`` in :meth:`_run_pipeline`
+        to cancel the phase-loop task and surface the error through the
+        pipeline's normal failure path.
+
+        The loop is a no-op if the orchestrator does not hold the lock
+        (``_lock_held`` check) or has no distributed lock configured.
+        This makes unit tests that call ``_run_pipeline`` directly
+        behave as before — they never spawn a heartbeat task.
+        """
+        # Local import to avoid top-level cycle with app.pipeline.distributed_lock.
+        from app.pipeline.distributed_lock import LOCK_STALE_SECONDS
+
+        # Poll at roughly a third of the stale window so we always have
+        # at least two chances to detect takeover before the lock is
+        # eligible for reclamation by another instance.  Clamp to a
+        # 5-second floor so the loop does not become a busy wait if the
+        # stale window is configured unusually small.
+        interval = max(LOCK_STALE_SECONDS // 3, 5)
+        while True:
+            await asyncio.sleep(interval)
+            if self._pipeline_lock is None or project_id not in self._lock_held:
+                return
+            await self._pipeline_lock.assert_owned(project_id)
+
     async def _run_pipeline(
         self,
         project_id: UUID,
@@ -1325,10 +1359,7 @@ class PipelineOrchestrator:
                     # path in ``start_pipeline_for_project``) do not trip a
                     # spurious ``PipelineLockLost`` — only real runs that
                     # actually acquired the lock are checked.
-                    if (
-                        self._pipeline_lock is not None
-                        and project_id in self._lock_held
-                    ):
+                    if self._pipeline_lock is not None and project_id in self._lock_held:
                         await self._pipeline_lock.assert_owned(project_id)
 
                     phase_name = self._phase_to_name(current_phase)
@@ -1808,10 +1839,71 @@ class PipelineOrchestrator:
                     {"overall_progress": status.overall_progress},
                 )
 
-            await asyncio.wait_for(
-                _phase_loop(),
-                timeout=settings.PIPELINE_OVERALL_TIMEOUT,
-            )
+            # Run the phase loop alongside a background heartbeat task
+            # that periodically asserts distributed-lock ownership during
+            # long-running phases.  Without this, a phase that runs longer
+            # than LOCK_STALE_SECONDS could have its lock reclaimed by
+            # another instance and this worker would continue executing —
+            # the exact concurrent-execution risk P0-1 was filed for.  The
+            # heartbeat task is only spawned if the orchestrator actually
+            # holds the lock (tests that bypass acquire skip it).
+            phase_task = asyncio.create_task(_phase_loop())
+            heartbeat_task: asyncio.Task | None = None
+            if self._pipeline_lock is not None and project_id in self._lock_held:
+                heartbeat_task = asyncio.create_task(self._lock_heartbeat_loop(project_id))
+
+            try:
+                tasks_to_wait: list[asyncio.Task] = [phase_task]
+                if heartbeat_task is not None:
+                    tasks_to_wait.append(heartbeat_task)
+
+                done, pending = await asyncio.wait(
+                    tasks_to_wait,
+                    return_when=asyncio.FIRST_COMPLETED,
+                    timeout=settings.PIPELINE_OVERALL_TIMEOUT,
+                )
+
+                if not done:
+                    # Nothing finished → overall timeout.  Cancel both
+                    # tasks and raise to the outer TimeoutError handler.
+                    for task in tasks_to_wait:
+                        task.cancel()
+                    for task in tasks_to_wait:
+                        try:
+                            await task
+                        except (asyncio.CancelledError, Exception):
+                            pass
+                    raise asyncio.TimeoutError()
+
+                # Cancel whichever tasks are still pending — typically the
+                # heartbeat task after the phase loop completes normally,
+                # or the phase task after the heartbeat raises
+                # PipelineLockLost.
+                for task in pending:
+                    task.cancel()
+                    try:
+                        await task
+                    except (asyncio.CancelledError, Exception):
+                        pass
+
+                # Re-raise the first exception from any completed task
+                # so the surrounding error-handling path reacts.  The
+                # heartbeat raising PipelineLockLost routes here, and
+                # the phase loop's own exceptions route here unchanged.
+                for task in done:
+                    exc = task.exception()
+                    if exc is not None:
+                        raise exc
+            finally:
+                # Defensive: guarantee the heartbeat task is cancelled
+                # even on unexpected exit paths so we never leak a
+                # long-running background coroutine.
+                if heartbeat_task is not None and not heartbeat_task.done():
+                    heartbeat_task.cancel()
+                    try:
+                        await heartbeat_task
+                    except (asyncio.CancelledError, Exception):
+                        pass
 
         except asyncio.TimeoutError:
             logger.error(
