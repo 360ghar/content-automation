@@ -74,6 +74,20 @@ let refreshPromise: Promise<boolean> | null = null
 /**
  * Recursively convert snake_case keys to camelCase.
  * Handles nested objects and arrays. Leaves primitives untouched.
+ *
+ * NAMING DISCIPLINE (IMPORTANT)
+ * ----------------------------
+ * The frontend boundary convention is that API responses are delivered to
+ * callers **as-is (snake_case)**, matching the backend shape.  The
+ * `ApiClient` intentionally does NOT auto-apply this helper to every
+ * response because a uniform conversion would silently change every
+ * existing consumer's field names and is hard to retrofit onto the
+ * TypeScript types.
+ *
+ * Consumers that want camelCase must call `snakeToCamel` explicitly on the
+ * specific fields they consume.  Boundary types (`Project`, `Asset`, etc.)
+ * should define their fields using the same casing as the backend response
+ * so mismatches fail at compile time.
  */
 export function snakeToCamel(obj: unknown): unknown {
   if (Array.isArray(obj)) {
@@ -88,6 +102,24 @@ export function snakeToCamel(obj: unknown): unknown {
     return result
   }
   return obj
+}
+
+/**
+ * Navigation callback hook.
+ *
+ * The ApiClient's response interceptor needs to redirect to /login when the
+ * user's session has expired (401 with no refresh path).  Using
+ * `window.location.href` causes a full page reload that loses any
+ * in-progress SPA state.  Instead, the root app registers a navigation
+ * callback via `setNavigationCallback()` during mount, and the interceptor
+ * uses it in preference to a hard reload.  If no callback is registered
+ * (e.g. in tests or if registration failed), we fall back to
+ * `window.location.href` so the legacy behavior is preserved.
+ */
+let navigationCallback: ((target: string) => void) | null = null
+
+export function setNavigationCallback(fn: ((target: string) => void) | null): void {
+  navigationCallback = fn
 }
 
 class ApiClient {
@@ -309,6 +341,18 @@ function handleExpiredSession(): void {
     }).catch(() => {
       // Ignore toast rendering failures in non-browser/test environments.
     })
+  }
+  // Prefer SPA navigation so in-progress state (form inputs, chat drafts,
+  // partial uploads) is preserved across the re-login flow.  Fall back to a
+  // hard reload only if no navigation callback has been registered — e.g.
+  // when this runs outside the React tree or in tests.
+  if (navigationCallback) {
+    try {
+      navigationCallback('/login')
+      return
+    } catch {
+      // Fall through to hard reload if the callback throws.
+    }
   }
   if (typeof window !== 'undefined') {
     window.location.href = '/login'

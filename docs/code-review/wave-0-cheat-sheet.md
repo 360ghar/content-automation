@@ -43,6 +43,7 @@ _Shared context for all subsequent review waves. Produced by Wave 0 Explore agen
 ## 3. Shared type surface
 
 ### `packages/shared/src/types/index.ts` — cross-boundary types
+
 | Type | BE | FE | Notes |
 |---|---|---|---|
 | `ProjectConfig` | ✓ | ✓ | aspect_ratio, target_resolution, frame_rate, target_duration, target_stage, skip_audio, qc_required, require_approval |
@@ -149,7 +150,7 @@ UI dashboard types (Shot, Asset, Phase, Prompt, AudioTrack, Activity, Dialogue).
 
 ## 9. Quick project tree
 
-```
+```text
 madnis-media/
 ├── apps/
 │   ├── backend/app/

@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 from app.core.exceptions import (
     AssetNotFoundError,
+    AuthenticationError,
     NotFoundError,
     ProjectNotFoundError,
     RepositoryError,
@@ -85,12 +86,19 @@ class BaseRepository(ABC, Generic[ModelType]):
     def _table(self, use_admin: bool = False):
         """Get table client, preferring request-scoped RLS over admin bypass.
 
-        In background / pipeline tasks where no request context is available,
-        the admin client is used so that operations do not fail due to an
-        expired or missing user access token.
+        Client selection rules:
+
+        * ``use_admin=True`` or ``request_context["use_admin"]=True`` →
+          admin client (RLS bypass).  Reserved for trusted background tasks.
+        * Request context has a usable ``access_token`` → user-scoped client.
+          If building the scoped client fails we **raise**
+          :class:`AuthenticationError` rather than silently falling back to
+          the admin client.  A silent fallback would elevate a malformed
+          token into full service-role access.
+        * No access token and no ``use_admin`` flag → anon client.  RLS
+          policies apply.  This path is only safe for truly public reads.
         """
         request_context = get_request_context()
-        has_request_context = bool(request_context.get("request_id"))
 
         if use_admin or request_context.get("use_admin") is True:
             client = self.admin_client
@@ -99,19 +107,21 @@ class BaseRepository(ABC, Generic[ModelType]):
             if isinstance(access_token, str) and access_token:
                 try:
                     client = self._supabase.create_user_scoped_client(access_token)
-                except Exception:
+                except Exception as exc:
                     logger.warning(
                         "Failed to build request-scoped Supabase client; "
-                        "falling back to admin for background task",
-                        extra={"table": self._table_name},
+                        "rejecting request to avoid admin-client privilege "
+                        "elevation",
+                        extra={"table": self._table_name, "error": str(exc)},
                     )
-                    client = self.admin_client
+                    raise AuthenticationError(
+                        message="Authentication token could not be applied",
+                    ) from exc
             else:
-                # No access token available (either inside a request handler
-                # without a token, or in a background task with no context).
-                # Default to the anon client so that RLS policies apply.
-                # Callers that need to bypass RLS must explicitly pass
-                # use_admin=True.
+                # No access token available — neither a request with a token
+                # nor an explicit use_admin=True call.  Default to the anon
+                # client so RLS policies apply.  Callers that need to bypass
+                # RLS must explicitly pass ``use_admin=True``.
                 client = self.client
         return client.table(self._table_name)
 
@@ -469,17 +479,25 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
         user_id: UUID,
         name: str,
         description: str | None = None,
-        metadata: dict[str, Any] | None = None,
+        master_script: dict[str, Any] | None = None,
         user_preferences: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        """Create a project row.
+
+        ``master_script`` is stored directly in the ``projects.master_script``
+        JSONB column.  The parameter was previously named ``metadata`` which
+        was dangerously ambiguous: callers could easily expect a generic
+        metadata bag when in fact the value wholesale-replaces the pipeline's
+        script state.
+        """
         self._log_info("Creating project", user_id=str(user_id), project_name=name)
         payload: dict[str, Any] = {
             "user_id": str(user_id),
             "title": name,
             "status": "draft",
         }
-        if metadata is not None:
-            payload["master_script"] = metadata
+        if master_script is not None:
+            payload["master_script"] = master_script
         if description is not None:
             payload["description"] = description
         if user_preferences is not None:
@@ -492,9 +510,15 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
         name: str | None = None,
         description: str | None = None,
         status_value: str | None = None,
-        metadata: dict[str, Any] | None = None,
+        master_script: dict[str, Any] | None = None,
         user_preferences: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        """Update a project row.
+
+        See :meth:`create_project` for the rationale behind the
+        ``master_script`` parameter name.  Passing a value here replaces the
+        entire ``projects.master_script`` JSONB column.
+        """
         self._log_info("Updating project", project_id=str(project_id))
         payload: dict[str, Any] = {}
         if name is not None:
@@ -503,8 +527,8 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
             payload["status"] = status_value
         if description is not None:
             payload["description"] = description
-        if metadata is not None:
-            payload["master_script"] = metadata
+        if master_script is not None:
+            payload["master_script"] = master_script
         if user_preferences is not None:
             payload["user_preferences"] = user_preferences
 
@@ -545,9 +569,7 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
 
             # Fetch related collections in parallel to reduce total latency.
             assets_resp, shots_resp, activity_resp, messages_resp = await asyncio.gather(
-                self._execute(
-                    self.admin_client.table("assets").select("*").eq("project_id", pid)
-                ),
+                self._execute(self.admin_client.table("assets").select("*").eq("project_id", pid)),
                 self._execute(
                     self.admin_client.table("shots")
                     .select("*")
@@ -816,13 +838,13 @@ class AssetRepository(BaseRepository[dict[str, Any]]):
         self._log_debug("Fetching asset stats", project_id=str(project_id))
         try:
             response = await self._execute(
-                self._table()
-                .select("status")
-                .eq("project_id", str(project_id))
+                self._table().select("status").eq("project_id", str(project_id))
             )
             total = len(response.data)
             approved = sum(
-                1 for row in response.data if row.get("status") in {"approved", "complete", "completed"}
+                1
+                for row in response.data
+                if row.get("status") in {"approved", "complete", "completed"}
             )
             return {
                 "total_assets": total,
@@ -981,17 +1003,24 @@ class AssetRepository(BaseRepository[dict[str, Any]]):
         asset_ids: list[UUID],
         status_value: str,
     ) -> list[dict[str, Any]]:
+        """Atomically update status for many assets in a single statement.
+
+        Uses a PostgREST ``in`` filter so the update is executed as one SQL
+        statement at the server side.  Prior to this change the implementation
+        used ``asyncio.gather`` over per-row updates, which is not atomic:
+        partial failures would leave the ``assets`` table in an inconsistent
+        state with no way for the caller to tell which rows succeeded.
+        """
         self._log_info(
             "Batch updating asset status", asset_count=len(asset_ids), status=status_value
         )
-        sem = asyncio.Semaphore(10)
-
-        async def _update_one(asset_id: UUID) -> dict[str, Any]:
-            async with sem:
-                return await self.update_asset(asset_id, {"status": status_value})
-
+        if not asset_ids:
+            return []
+        id_strings = [str(aid) for aid in asset_ids]
         try:
-            return list(await asyncio.gather(*[_update_one(aid) for aid in asset_ids]))
+            response = await self._execute(
+                self._table().update({"status": status_value}).in_("id", id_strings)
+            )
         except Exception as e:
             self._log_exception(
                 "batch_update_status", e, asset_count=len(asset_ids), status=status_value
@@ -1001,6 +1030,8 @@ class AssetRepository(BaseRepository[dict[str, Any]]):
                 asset_count=len(asset_ids),
                 status=status_value,
             ) from e
+        rows = response.data or []
+        return [self._parse_record(row) for row in rows]
 
 
 class ShotRepository(BaseRepository[dict[str, Any]]):
@@ -1029,9 +1060,7 @@ class ShotRepository(BaseRepository[dict[str, Any]]):
         self._log_debug("Fetching shot stats", project_id=str(project_id))
         try:
             response = await self._execute(
-                self._table()
-                .select("status,duration_seconds")
-                .eq("project_id", str(project_id))
+                self._table().select("status,duration_seconds").eq("project_id", str(project_id))
             )
             total = len(response.data)
             completed = sum(

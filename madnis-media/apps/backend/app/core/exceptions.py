@@ -460,3 +460,32 @@ class MediaGenerationError(PipelinePhaseError):
         retriable: bool = True,
     ):
         super().__init__(message, phase=phase, retriable=retriable, error_code=self.error_code)
+
+
+class PipelineLockLost(PipelinePhaseError):  # noqa: N818
+    """Raised when a pipeline instance has lost its distributed lock mid-run.
+
+    Typically happens when the instance stalled long enough for its lock to be
+    reclaimed by another instance.  The running pipeline must abort cleanly to
+    prevent concurrent execution on the same project.
+    """
+
+    status_code = status.HTTP_409_CONFLICT
+    error_code = "PIPELINE_LOCK_LOST"
+
+    def __init__(
+        self,
+        message: str = "Pipeline lock was reclaimed by another instance",
+        *,
+        project_id: Optional[str] = None,
+    ):
+        details: Dict[str, Any] = {}
+        if project_id:
+            details["project_id"] = project_id
+        super().__init__(
+            message,
+            phase="lock_heartbeat",
+            retriable=False,
+            error_code=self.error_code,
+            details=details,
+        )

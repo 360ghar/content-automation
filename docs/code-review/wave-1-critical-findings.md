@@ -2,28 +2,31 @@
 
 _Direct-audit findings after Wave 1 sub-agents timed out / hit usage limit. All entries are verified against current file contents on branch `claude/codebase-review-aba2u`._
 
+**Path convention:** all paths below are relative to the repo root (`madnis-media/…` for application code, `docs/…` for docs). Line references point at the file's state on branch `claude/codebase-review-aba2u` at commit `5ce1b5b`.
+
 Files audited (directly read):
-- `supabase/migrations/001_core_schema.sql` (full)
-- `supabase/migrations/005_security_policies.sql` (full)
-- `supabase/migrations/007_schema_hardening.sql` (full)
-- `supabase/migrations/008_enum_and_constraint_fixes.sql` (full)
-- `apps/backend/app/pipeline/distributed_lock.py` (full)
-- `apps/backend/app/db/supabase.py` (full)
-- `apps/backend/app/db/repository.py` (lines 1–260, 370–520, 960–1020)
-- `apps/backend/app/api/routes/access.py` (full)
-- `apps/backend/app/api/routes/generation.py` (first 100 lines)
-- `apps/frontend/src/services/api.ts` (full)
-- `apps/frontend/src/services/websocketService.ts` (first 180 lines)
+
+- `madnis-media/supabase/migrations/001_core_schema.sql` (full)
+- `madnis-media/supabase/migrations/005_security_policies.sql` (full)
+- `madnis-media/supabase/migrations/007_schema_hardening.sql` (full)
+- `madnis-media/supabase/migrations/008_enum_and_constraint_fixes.sql` (full)
+- `madnis-media/apps/backend/app/pipeline/distributed_lock.py` (full)
+- `madnis-media/apps/backend/app/db/supabase.py` (full)
+- `madnis-media/apps/backend/app/db/repository.py` (lines 1–260, 370–520, 960–1020)
+- `madnis-media/apps/backend/app/api/routes/access.py` (full)
+- `madnis-media/apps/backend/app/api/routes/generation.py` (first 100 lines)
+- `madnis-media/apps/frontend/src/services/api.ts` (full)
+- `madnis-media/apps/frontend/src/services/websocketService.ts` (first 180 lines)
 
 ## Summary
 
-Ten concrete defects identified. Four rated P0 (data-loss / security / privilege escalation), seven P1 (correctness / UX breakage), four P2 (tech debt). The pipeline orchestration layer has the highest density of concurrency hazards. The backend auth layer has a silent-elevation path that turns any malformed token into full service-role access. The migration chain contains one FK that should outright fail to create on a fresh install.
+Fifteen concrete defects identified: four rated P0 (data-loss / security / privilege escalation), seven P1 (correctness / UX breakage), four P2 (tech debt). The pipeline orchestration layer has the highest density of concurrency hazards. The backend auth layer has a silent-elevation path that turns any malformed token into full service-role access. The migration chain contains one FK that should outright fail to create on a fresh install.
 
 ---
 
 ## P0-1 — Distributed lock heartbeat silent takeover
 
-**File:** `apps/backend/app/pipeline/distributed_lock.py:70-77`
+**File:** `madnis-media/apps/backend/app/pipeline/distributed_lock.py:70-77`
 
 ```python
 async def heartbeat(self, project_id: UUID) -> None:
@@ -51,7 +54,7 @@ async def heartbeat(self, project_id: UUID) -> None:
 
 ## P0-2 — Dangling FK on `shots.location_id`
 
-**Files:** `supabase/migrations/007_schema_hardening.sql:9-19`, `supabase/migrations/001_core_schema.sql:241-242`
+**Files:** `madnis-media/supabase/migrations/007_schema_hardening.sql:9-19`, `madnis-media/supabase/migrations/001_core_schema.sql:241-242`
 
 Migration 007 adds:
 ```sql
@@ -80,7 +83,7 @@ CONSTRAINT uq_locations_project_location_id UNIQUE (project_id, location_id)
 
 ## P0-3 — Silent privilege elevation on user-scoped client failure
 
-**File:** `apps/backend/app/db/repository.py:85-116`
+**File:** `madnis-media/apps/backend/app/db/repository.py:85-116`
 
 ```python
 def _table(self, use_admin: bool = False):
@@ -115,7 +118,7 @@ def _table(self, use_admin: bool = False):
 
 ## P0-4 — `batch_update_status` non-atomic partial failure
 
-**File:** `apps/backend/app/db/repository.py:979-1003`
+**File:** `madnis-media/apps/backend/app/db/repository.py:979-1003`
 
 ```python
 async def batch_update_status(
@@ -148,7 +151,7 @@ async def batch_update_status(
 
 ## P1-5 — `service_role` bypasses append-only invariant
 
-**Files:** `supabase/migrations/005_security_policies.sql:593-603`, `supabase/migrations/007_schema_hardening.sql:49-93`
+**Files:** `madnis-media/supabase/migrations/005_security_policies.sql:593-603`, `madnis-media/supabase/migrations/007_schema_hardening.sql:49-93`
 
 007 adds DENY policies:
 ```sql
@@ -177,7 +180,7 @@ Note: there is **no** `conversation_messages_service_role_all` in 005, so the DE
 
 ## P1-6 — `update_project(metadata=...)` overwrites `master_script`
 
-**File:** `apps/backend/app/db/repository.py:489-518`
+**File:** `madnis-media/apps/backend/app/db/repository.py:489-518`
 
 ```python
 async def update_project(
@@ -204,7 +207,7 @@ Same bug in `create_project` at line 482.
 
 ## P1-7 — Frontend default WebSocket URL points to the wrong port
 
-**File:** `apps/frontend/src/services/websocketService.ts:62`
+**File:** `madnis-media/apps/frontend/src/services/websocketService.ts:62`
 
 ```ts
 const wsUrl = import.meta.env?.VITE_WS_URL || 'ws://localhost:3000/ws'
@@ -218,7 +221,7 @@ The backend runs on port **8000**, and `vite.config.ts` proxies `/api` → `http
 
 ## P1-8 — `snakeToCamel` defined but not auto-applied
 
-**File:** `apps/frontend/src/services/api.ts:78-91`
+**File:** `madnis-media/apps/frontend/src/services/api.ts:78-91`
 
 ```ts
 export function snakeToCamel(obj: unknown): unknown { /* recursive */ }
@@ -237,7 +240,7 @@ The function is exported and available, but `ApiClient.parseResponse` (line 145)
 
 ## P1-9 — Hard page reload on 401 loses in-progress state
 
-**File:** `apps/frontend/src/services/api.ts:295-316`
+**File:** `madnis-media/apps/frontend/src/services/api.ts:295-316`
 
 ```ts
 function handleExpiredSession(): void {
@@ -257,7 +260,7 @@ When a user's token expires mid-edit (halfway through brief editing, prompt rege
 
 ## P1-10 — Lock conflict detection via error-message substring match
 
-**File:** `apps/backend/app/pipeline/distributed_lock.py:52-59`
+**File:** `madnis-media/apps/backend/app/pipeline/distributed_lock.py:52-59`
 
 ```python
 except Exception as exc:
@@ -279,7 +282,7 @@ except Exception as exc:
 
 ## P1-11 — Blanket GRANT on all tables
 
-**File:** `supabase/migrations/005_security_policies.sql:27-28, 38-45`
+**File:** `madnis-media/supabase/migrations/005_security_policies.sql:27-28, 38-45`
 
 ```sql
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO authenticated;
@@ -297,7 +300,7 @@ Combined, any table added to the `public` schema automatically receives full CRU
 
 ## P2-12 — Lenient email regex
 
-**File:** `supabase/migrations/001_core_schema.sql:132`
+**File:** `madnis-media/supabase/migrations/001_core_schema.sql:132`
 
 ```sql
 CONSTRAINT chk_users_email CHECK (email ~* '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$')
@@ -309,7 +312,7 @@ Allows `foo..bar@baz.com` and other edge-case strings that most email validators
 
 ## P2-13 — `ALTER TYPE ADD VALUE` transaction constraint
 
-**File:** `supabase/migrations/008_enum_and_constraint_fixes.sql:6-19`
+**File:** `madnis-media/supabase/migrations/008_enum_and_constraint_fixes.sql:6-19`
 
 PostgreSQL documents that `ALTER TYPE ... ADD VALUE` cannot be followed by uses of the new value in the same transaction. `supabase db push` wraps each migration file in a transaction. In 008 today, nothing downstream uses the new `message_role='ai'` or `export_status='complete'` values — safe as of this commit. But the pattern is fragile for future edits: adding a single `INSERT ... 'ai'` statement after the `ADD VALUE` in the same file would fail at migration time.
 
@@ -319,7 +322,7 @@ PostgreSQL documents that `ALTER TYPE ... ADD VALUE` cannot be followed by uses 
 
 ## P2-14 — JSONB columns without schema validation
 
-**Files:** `001_core_schema.sql:149-167, 204-213, 274-285, 313-330`, `003_media_schema.sql`
+**Files:** `madnis-media/supabase/migrations/001_core_schema.sql:149-167, 204-213, 274-285, 313-330`, `madnis-media/supabase/migrations/003_media_schema.sql`
 
 Unvalidated JSONB columns (no `CHECK (jsonb_typeof(...) = 'object')`, no required-key assertions):
 - `projects.idea_document`, `creative_brief`, `master_script`, `user_preferences`, `pipeline_status`
@@ -337,7 +340,7 @@ All validation is in Pydantic at the service boundary. A direct DB write (migrat
 
 ## P2-15 — `ilike` with manual escape and full-scan pattern
 
-**File:** `apps/backend/app/db/repository.py:404-407, 446-449`
+**File:** `madnis-media/apps/backend/app/db/repository.py:404-407, 446-449`
 
 ```python
 if search:
