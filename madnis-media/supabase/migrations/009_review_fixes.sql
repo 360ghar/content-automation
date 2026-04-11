@@ -185,17 +185,27 @@ END $$;
 -- ============================================================================
 -- 4. users.email — tighten regex
 -- ============================================================================
-
--- Clean up any existing rows that would violate the tightened regex.  The
--- original (migration 001) regex is lenient enough that in practice most rows
--- already comply, so we just NULL-out any obvious garbage before applying
--- the stricter constraint (though email is NOT NULL at the column level, so
--- we use a placeholder value instead).
 --
 -- The stricter regex:
 --   * requires a local part without consecutive dots
 --   * requires a domain with at least one label before the TLD
 --   * requires a TLD of 2+ alpha characters
+--
+-- Strategy: clean up any existing rows that would violate the new regex
+-- FIRST, then add the constraint as NOT VALID and VALIDATE it.  The
+-- cleanup rewrites violating addresses to a deterministic placeholder of
+-- the form ``invalid_<uuid>@placeholder.invalid`` so that (a) the NOT NULL
+-- constraint on users.email is preserved, (b) the UNIQUE constraint on
+-- users.email is preserved (the uuid keeps each placeholder distinct),
+-- and (c) operators can easily find the affected rows after deployment
+-- to triage them manually.  A deployment that runs this migration will
+-- thus never fail on legacy data, and the constraint is actually
+-- validated against current rows.
+
+UPDATE users
+    SET email = 'invalid_' || id::text || '@placeholder.invalid'
+    WHERE email !~* '^[A-Za-z0-9](?:[A-Za-z0-9._%+-]*[A-Za-z0-9])?@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+\.[A-Za-z]{2,}$'
+       OR email ~ '\.\.';
 
 DO $$
 BEGIN
@@ -222,9 +232,9 @@ BEGIN
     END IF;
 END $$;
 
--- Validate the constraint against existing rows.  If this fails on a
--- pre-existing row we surface it loudly rather than letting the constraint
--- silently remain unvalidated.  Matches the pattern used for
+-- Validate the constraint against existing rows.  After the cleanup UPDATE
+-- above, no row should remain that violates the pattern, so this
+-- validation is guaranteed to succeed.  Matches the pattern used for
 -- chk_projects_pipeline_status_object in section 3.
 DO $$
 BEGIN

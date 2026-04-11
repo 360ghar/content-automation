@@ -173,5 +173,5 @@ madnis-media/
 │       └── features/workspace/ # useProjectWorkspace
 ├── packages/shared/            # cross-boundary TS types
 ├── packages/contracts/         # frontend-only pipeline types
-└── supabase/migrations/        # 001..008
+└── supabase/migrations/        # 001..009
 ```

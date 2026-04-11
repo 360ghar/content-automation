@@ -155,6 +155,14 @@ class _InProcessPipelineLock:
 
     Uses per-project asyncio.Lock instances so that concurrent ``start_pipeline``
     calls within the same process are still serialised correctly.
+
+    Implements the same public interface as :class:`PipelineLock`
+    (``acquire``, ``release``, ``heartbeat``, ``assert_owned``) so the
+    orchestrator can treat both lock types interchangeably without a
+    runtime isinstance check.  The heartbeat and assert_owned methods are
+    trivially correct for the in-process case: as long as this instance
+    still holds the asyncio lock, no other instance in the same process
+    can have reclaimed it.
     """
 
     def __init__(self) -> None:
@@ -181,6 +189,26 @@ class _InProcessPipelineLock:
             lock = self._locks.get(project_id)
             if lock and lock.locked():
                 lock.release()
+
+    async def heartbeat(self, project_id: UUID) -> bool:
+        """Return True if we still hold the in-process lock for ``project_id``.
+
+        The in-process lock cannot be reclaimed by another instance within
+        the same process, so the only way to lose it is to have called
+        :meth:`release` (or never to have acquired it).  Mirrors
+        :class:`PipelineLock.heartbeat` so callers can treat both
+        implementations interchangeably.
+        """
+        return project_id in self._holders
+
+    async def assert_owned(self, project_id: UUID) -> None:
+        """Raise :class:`PipelineLockLost` if this instance no longer owns the lock."""
+        if project_id not in self._holders:
+            # Local import avoids a top-level cycle between
+            # app.pipeline.orchestrator and app.core.exceptions.
+            from app.core.exceptions import PipelineLockLost
+
+            raise PipelineLockLost(project_id=str(project_id))
 
 
 class PipelineOrchestrator:
@@ -752,7 +780,6 @@ class PipelineOrchestrator:
             await self.resume_pipeline(project_id)
 
         elif action == "reject":
-
             # Clean up local files for rejected assets
             rejected_asset_ids = data.get("rejected_asset_ids", [])
             if rejected_asset_ids:

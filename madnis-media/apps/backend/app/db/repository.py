@@ -138,9 +138,40 @@ class BaseRepository(ABC, Generic[ModelType]):
             logger.info(message, extra={"table": self._table_name, **extra})
 
     def _log_exception(self, operation: str, error: Exception, **extra: Any) -> None:
-        logger.exception(
+        """Log a repository exception, or re-raise framework exceptions.
+
+        Every ``except Exception as e:`` in this file wraps the exception in a
+        generic :class:`RepositoryError` (HTTP 500).  That is correct for
+        PostgREST errors and network faults, but wrong for our own framework
+        exceptions (:class:`AuthenticationError`, :class:`NotFoundError`,
+        etc.) which already carry a meaningful HTTP status code.  If the
+        error is a :class:`MadnisMediaException`, we re-raise it immediately
+        so it propagates through the generic handler unchanged and reaches
+        the FastAPI exception middleware with its original status code.
+
+        We use :func:`logger.error` with an explicit ``exc_info`` tuple
+        instead of :func:`logger.exception` so that traceback information is
+        preserved even when this helper is called outside an active ``except``
+        block (for example, from
+        :meth:`AssetRepository.batch_update_status` which gathers exceptions
+        via ``asyncio.gather(return_exceptions=True)``).
+        """
+        # Import here to avoid a circular import with app.core.exceptions
+        # which transitively references repository types.
+        from app.core.exceptions import MadnisMediaException
+
+        if isinstance(error, MadnisMediaException):
+            raise error
+
+        logger.error(
             "Repository operation failed",
-            extra={"table": self._table_name, "operation": operation, "error": str(error), **extra},
+            extra={
+                "table": self._table_name,
+                "operation": operation,
+                "error": str(error),
+                **extra,
+            },
+            exc_info=(type(error), error, error.__traceback__),
         )
 
     def _repository_error(
@@ -1003,24 +1034,30 @@ class AssetRepository(BaseRepository[dict[str, Any]]):
         asset_ids: list[UUID],
         status_value: str,
     ) -> list[dict[str, Any]]:
-        """Update status for many assets with explicit partial-failure reporting.
+        """Update status for many assets, raising on any partial failure.
 
-        The ``assets`` table has no top-level ``status`` column — asset status
-        lives inside the ``metadata`` JSONB field, with a derived ``approved``
-        boolean (see :meth:`update_asset`).  There is no way to atomically
-        update those two fields for many rows in a single PostgREST call
-        without an RPC function, so this method falls back to per-row updates.
+        The ``assets`` table has no top-level ``status`` column — asset
+        status lives inside the ``metadata`` JSONB field, with a derived
+        ``approved`` boolean (see :meth:`update_asset`).  There is no way
+        to atomically update those two fields for many rows in a single
+        PostgREST call without an RPC function, so this method falls back
+        to per-row updates.
 
-        Unlike the prior implementation, this version uses
-        ``return_exceptions=True`` so the caller receives a structured list
-        where successful updates are returned as dicts and failures are
-        returned as exceptions.  The caller can then decide how to react to
-        partial failure without the silent inconsistency window the old
-        ``asyncio.gather`` call created.
+        Uses ``asyncio.gather(return_exceptions=True)`` so that **every**
+        task is awaited before we inspect the results.  The old
+        implementation used the default ``return_exceptions=False`` which
+        fails-fast on the first exception while the remaining tasks are
+        still in flight — producing a silent partial-update window that
+        leaves some rows updated and others untouched, with no way for the
+        caller to tell which.
 
-        Raises :class:`RepositoryError` if *every* update failed — in that
-        case we assume the failure is systemic and re-raise to match the
-        historical contract of this method.
+        Returns the list of successfully-updated asset dicts **only if
+        every update succeeded**.  If any update failed this method raises
+        :class:`RepositoryError` with the first error as the cause.  This
+        matches the historical all-or-raise contract that callers already
+        rely on, while eliminating the fail-fast race.  Callers that need
+        partial-success semantics should call :meth:`update_asset` per row
+        directly and handle failures explicitly.
         """
         self._log_info(
             "Batch updating asset status", asset_count=len(asset_ids), status=status_value
@@ -1049,24 +1086,29 @@ class AssetRepository(BaseRepository[dict[str, Any]]):
         if failures:
             failed_ids = [str(aid) for aid, _ in failures]
             first_error = failures[0][1]
+            # ``_log_exception`` re-raises MadnisMediaException subclasses
+            # (auth, not-found, etc.) so their HTTP status codes are
+            # preserved.  Other exceptions are logged with an explicit
+            # ``exc_info`` tuple so traceback is retained even though we
+            # are outside the original ``except`` context.
             self._log_exception(
                 "batch_update_status",
-                first_error,
+                first_error
+                if isinstance(first_error, Exception)
+                else RuntimeError(str(first_error)),
                 asset_count=len(asset_ids),
                 failed_count=len(failures),
+                succeeded_count=len(successes),
                 status=status_value,
                 failed_ids=failed_ids,
             )
-            # Total failure → propagate as RepositoryError so callers see an
-            # error, matching the historical contract.  Partial failure →
-            # return the successful rows but also log the failures loudly.
-            if not successes:
-                raise self._repository_error(
-                    "batch_update_status",
-                    asset_count=len(asset_ids),
-                    failed_count=len(failures),
-                    status=status_value,
-                ) from first_error
+            raise self._repository_error(
+                "batch_update_status",
+                asset_count=len(asset_ids),
+                failed_count=len(failures),
+                succeeded_count=len(successes),
+                status=status_value,
+            ) from (first_error if isinstance(first_error, Exception) else None)
 
         return successes
 
