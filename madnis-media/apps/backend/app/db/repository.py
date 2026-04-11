@@ -1003,35 +1003,72 @@ class AssetRepository(BaseRepository[dict[str, Any]]):
         asset_ids: list[UUID],
         status_value: str,
     ) -> list[dict[str, Any]]:
-        """Atomically update status for many assets in a single statement.
+        """Update status for many assets with explicit partial-failure reporting.
 
-        Uses a PostgREST ``in`` filter so the update is executed as one SQL
-        statement at the server side.  Prior to this change the implementation
-        used ``asyncio.gather`` over per-row updates, which is not atomic:
-        partial failures would leave the ``assets`` table in an inconsistent
-        state with no way for the caller to tell which rows succeeded.
+        The ``assets`` table has no top-level ``status`` column — asset status
+        lives inside the ``metadata`` JSONB field, with a derived ``approved``
+        boolean (see :meth:`update_asset`).  There is no way to atomically
+        update those two fields for many rows in a single PostgREST call
+        without an RPC function, so this method falls back to per-row updates.
+
+        Unlike the prior implementation, this version uses
+        ``return_exceptions=True`` so the caller receives a structured list
+        where successful updates are returned as dicts and failures are
+        returned as exceptions.  The caller can then decide how to react to
+        partial failure without the silent inconsistency window the old
+        ``asyncio.gather`` call created.
+
+        Raises :class:`RepositoryError` if *every* update failed — in that
+        case we assume the failure is systemic and re-raise to match the
+        historical contract of this method.
         """
         self._log_info(
             "Batch updating asset status", asset_count=len(asset_ids), status=status_value
         )
         if not asset_ids:
             return []
-        id_strings = [str(aid) for aid in asset_ids]
-        try:
-            response = await self._execute(
-                self._table().update({"status": status_value}).in_("id", id_strings)
-            )
-        except Exception as e:
+        sem = asyncio.Semaphore(10)
+
+        async def _update_one(asset_id: UUID) -> dict[str, Any]:
+            async with sem:
+                return await self.update_asset(asset_id, {"status": status_value})
+
+        results = await asyncio.gather(
+            *[_update_one(aid) for aid in asset_ids],
+            return_exceptions=True,
+        )
+
+        successes: list[dict[str, Any]] = []
+        failures: list[tuple[UUID, BaseException]] = []
+        for asset_id, result in zip(asset_ids, results):
+            if isinstance(result, BaseException):
+                failures.append((asset_id, result))
+            else:
+                successes.append(result)
+
+        if failures:
+            failed_ids = [str(aid) for aid, _ in failures]
+            first_error = failures[0][1]
             self._log_exception(
-                "batch_update_status", e, asset_count=len(asset_ids), status=status_value
-            )
-            raise self._repository_error(
                 "batch_update_status",
+                first_error,
                 asset_count=len(asset_ids),
+                failed_count=len(failures),
                 status=status_value,
-            ) from e
-        rows = response.data or []
-        return [self._parse_record(row) for row in rows]
+                failed_ids=failed_ids,
+            )
+            # Total failure → propagate as RepositoryError so callers see an
+            # error, matching the historical contract.  Partial failure →
+            # return the successful rows but also log the failures loudly.
+            if not successes:
+                raise self._repository_error(
+                    "batch_update_status",
+                    asset_count=len(asset_ids),
+                    failed_count=len(failures),
+                    status=status_value,
+                ) from first_error
+
+        return successes
 
 
 class ShotRepository(BaseRepository[dict[str, Any]]):

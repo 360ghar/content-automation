@@ -430,6 +430,10 @@ api.addResponseInterceptor(async (response) => {
 export function resetApiStateForTests(): void {
   responseMetadataStore.map = new WeakMap<Response, RequestMetadata>()
   refreshPromise = null
+  // Clear the module-level navigation callback so a handler registered by
+  // one test does not leak into a subsequent test.  This mirrors how the
+  // auth-refresh state is cleared above.
+  navigationCallback = null
 }
 
 export { ApiClientError }

@@ -123,7 +123,7 @@ UI dashboard types (Shot, Asset, Phase, Prompt, AudioTrack, Activity, Dialogue).
 - App: `APP_ENV`, `DEBUG`, `SECRET_KEY`, `CORS_ORIGINS` (JSON list or CSV, default `[http://localhost:3000, http://localhost:5173]`)
 
 ### Frontend
-- `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_API_URL=http://localhost:8000`, `VITE_WS_URL=ws://localhost:8000`
+- `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_API_URL=http://localhost:8000`, `VITE_WS_URL=ws://localhost:8000/ws` (the `/ws` suffix is required; the frontend appends it if missing, but specifying it explicitly avoids ambiguity in env files)
 
 ## 7. Docker
 

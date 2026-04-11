@@ -52,8 +52,14 @@ UPDATE shots
 
 -- Create the compound FK.  Both columns live on shots already.  The target
 -- (project_id, location_id) matches uq_locations_project_location_id from
--- migration 001.  ON DELETE SET NULL is applied to the location_id column so
--- deleting the referenced location clears the shot's location reference.
+-- migration 001.
+--
+-- CRITICAL: use PostgreSQL 15+ column-specific ``ON DELETE SET NULL
+-- (location_id)`` syntax so that only shots.location_id is nulled when a
+-- referenced location is deleted.  The bare ``ON DELETE SET NULL`` would try
+-- to null every FK column including ``project_id``, which is declared NOT
+-- NULL in 001 and would abort the delete with a constraint violation.  This
+-- project targets PostgreSQL 15 (see supabase/config.toml).
 DO $$
 BEGIN
     IF NOT EXISTS (
@@ -63,7 +69,7 @@ BEGIN
             ADD CONSTRAINT fk_shots_location
             FOREIGN KEY (project_id, location_id)
             REFERENCES locations (project_id, location_id)
-            ON DELETE SET NULL
+            ON DELETE SET NULL (location_id)
             ON UPDATE CASCADE;
     END IF;
 END $$;
@@ -213,6 +219,20 @@ BEGIN
                 AND email !~ '\.\.'
             )
             NOT VALID;
+    END IF;
+END $$;
+
+-- Validate the constraint against existing rows.  If this fails on a
+-- pre-existing row we surface it loudly rather than letting the constraint
+-- silently remain unvalidated.  Matches the pattern used for
+-- chk_projects_pipeline_status_object in section 3.
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'chk_users_email' AND NOT convalidated
+    ) THEN
+        ALTER TABLE users VALIDATE CONSTRAINT chk_users_email;
     END IF;
 END $$;
 

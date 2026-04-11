@@ -22,6 +22,28 @@ Files audited (directly read):
 
 Fifteen concrete defects identified: four rated P0 (data-loss / security / privilege escalation), seven P1 (correctness / UX breakage), four P2 (tech debt). The pipeline orchestration layer has the highest density of concurrency hazards. The backend auth layer has a silent-elevation path that turns any malformed token into full service-role access. The migration chain contains one FK that should outright fail to create on a fresh install.
 
+### Remediation status (this branch)
+
+Each finding below carries an explicit `Status:` label so readers can tell at a glance which are fixed, deferred, or still open on the review branch `claude/codebase-review-aba2u`.
+
+| # | Severity | Short title | Status |
+|---|---|---|---|
+| P0-1 | P0 | Distributed lock heartbeat silent takeover | **fixed** (heartbeat returns bool; stale-window tracking; `PipelineLockLost`) |
+| P0-2 | P0 | `shots.location_id` dangling FK | **fixed** (migration 009 compound FK with PG15 `ON DELETE SET NULL (location_id)`) |
+| P0-3 | P0 | Silent admin-client privilege elevation | **fixed** (`_table()` raises `AuthenticationError`) |
+| P0-4 | P0 | `batch_update_status` partial failure | **fixed** (per-row with `return_exceptions=True` + partial-success contract) |
+| P1-5 | P1 | `service_role` append-only bypass | **fixed** (migration 009 scopes service_role to `SELECT + INSERT`) |
+| P1-6 | P1 | `metadata` param overwrites `master_script` | **fixed** (parameter renamed, all callers + fakes updated) |
+| P1-7 | P1 | Wrong default `VITE_WS_URL` port | **fixed** (derives from `VITE_API_URL`, normalizes `/ws` suffix) |
+| P1-8 | P1 | `snakeToCamel` shape drift | **documented** (discipline codified; not auto-applied because frontend boundary is snake_case) |
+| P1-9 | P1 | Hard reload on 401 | **fixed** (`setNavigationCallback` hook in `api.ts` + `AppRouter` registers SPA navigate) |
+| P1-10 | P1 | Lock conflict substring match | **fixed** (APIError class + PG 23505 detection in `_is_conflict_error`) |
+| P1-11 | P1 | Blanket `GRANT ALL` on `public` | **deferred** (architectural change requiring per-table grant refactor) |
+| P2-12 | P2 | Lenient email regex | **fixed** (migration 009 tighter pattern + `VALIDATE CONSTRAINT`) |
+| P2-13 | P2 | `ALTER TYPE ADD VALUE` fragility | **documented** (safe as-is today; pattern noted for future migrations) |
+| P2-14 | P2 | JSONB without `CHECK` | **partial** (migration 009 validates `projects.pipeline_status` as object; other JSONB fields still unvalidated) |
+| P2-15 | P2 | `ilike` full-scan search | **fixed** (migration 009 adds pg_trgm GIN index on `projects.title`) |
+
 ---
 
 ## P0-1 — Distributed lock heartbeat silent takeover

@@ -68,6 +68,13 @@ class PipelineLock:
     def __init__(self, supabase_client):
         self._client = supabase_client
         self._instance_id = str(uuid.uuid4())
+        # Tracks the last time we successfully observed that this instance
+        # still owns the lock.  Used by :meth:`heartbeat` to decide, during
+        # a prolonged DB outage, whether we've been stale long enough that
+        # another instance could have reclaimed the lock.  Initialised to
+        # the current time so the first heartbeat after acquire has a
+        # reasonable baseline.
+        self._last_heartbeat_ok_at: dict[UUID, datetime] = {}
 
     async def acquire(self, project_id: UUID) -> bool:
         """Try to acquire the pipeline lock for a project.
@@ -122,6 +129,7 @@ class PipelineLock:
 
         acquired = bool(result.data)
         if acquired:
+            self._last_heartbeat_ok_at[project_id] = now
             logger.info(
                 "Pipeline lock acquired",
                 extra={"project_id": str(project_id), "instance": self._instance_id},
@@ -136,29 +144,63 @@ class PipelineLock:
             ).eq("locked_by", self._instance_id).execute()
         except Exception as exc:
             logger.warning("Failed to release pipeline lock for %s: %s", project_id, exc)
+        finally:
+            self._last_heartbeat_ok_at.pop(project_id, None)
 
     async def heartbeat(self, project_id: UUID) -> bool:
         """Update the heartbeat timestamp for our lock.
 
         Returns ``True`` if the lock is still owned by this instance (one row
-        updated), ``False`` if the lock was reclaimed by another instance (zero
-        rows updated).  Callers MUST check the return value and abort pipeline
+        updated), ``False`` if the lock was reclaimed by another instance or
+        if heartbeat writes have been failing for longer than the stale
+        threshold (meaning another instance could have reclaimed the lock
+        already).  Callers MUST check the return value and abort pipeline
         execution if it is ``False``; see :meth:`assert_owned` for a version
         that raises instead.
+
+        On a transient exception we do NOT blindly return ``True`` — we check
+        the elapsed time since the last successful heartbeat and bail out if
+        it exceeds ``LOCK_STALE_SECONDS``.  This prevents a prolonged DB
+        outage from silently letting two instances run concurrently.
         """
+        now = datetime.now(timezone.utc)
         try:
             response = (
                 self._client.admin_client.from_("pipeline_locks")
-                .update({"heartbeat_at": datetime.now(timezone.utc).isoformat()})
+                .update({"heartbeat_at": now.isoformat()})
                 .eq("project_id", str(project_id))
                 .eq("locked_by", self._instance_id)
                 .execute()
             )
         except Exception as exc:
-            # A transient error is NOT proof we've lost the lock, so we return
-            # True to let the caller keep running.  The next heartbeat attempt
-            # will re-check.  The warning makes this visible in logs.
-            logger.warning("Heartbeat update failed for pipeline lock on %s: %s", project_id, exc)
+            # Transient write error.  A single failure is not proof we've
+            # lost the lock, so we let the caller keep running — but only if
+            # it has been less than ``LOCK_STALE_SECONDS`` since our last
+            # confirmed ownership.  Once we exceed the stale threshold we
+            # must assume another instance has reclaimed the lock and return
+            # False so the caller aborts cleanly.
+            last_ok = self._last_heartbeat_ok_at.get(project_id, now)
+            stale_for = (now - last_ok).total_seconds()
+            if stale_for >= LOCK_STALE_SECONDS:
+                logger.error(
+                    "Heartbeat has been failing beyond stale threshold; "
+                    "treating pipeline lock as lost",
+                    extra={
+                        "project_id": str(project_id),
+                        "instance": self._instance_id,
+                        "stale_for_seconds": stale_for,
+                        "error": str(exc),
+                    },
+                )
+                return False
+            logger.warning(
+                "Heartbeat update failed for pipeline lock on %s "
+                "(stale for %.1fs, threshold %ds): %s",
+                project_id,
+                stale_for,
+                LOCK_STALE_SECONDS,
+                exc,
+            )
             return True
 
         rows = response.data or []
@@ -167,7 +209,9 @@ class PipelineLock:
                 "Pipeline lock heartbeat found zero rows — lock was reclaimed by another instance",
                 extra={"project_id": str(project_id), "instance": self._instance_id},
             )
+            self._last_heartbeat_ok_at.pop(project_id, None)
             return False
+        self._last_heartbeat_ok_at[project_id] = now
         return True
 
     async def assert_owned(self, project_id: UUID) -> None:
