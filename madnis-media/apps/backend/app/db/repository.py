@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 from app.core.exceptions import (
     AssetNotFoundError,
+    AuthenticationError,
     NotFoundError,
     ProjectNotFoundError,
     RepositoryError,
@@ -85,12 +86,19 @@ class BaseRepository(ABC, Generic[ModelType]):
     def _table(self, use_admin: bool = False):
         """Get table client, preferring request-scoped RLS over admin bypass.
 
-        In background / pipeline tasks where no request context is available,
-        the admin client is used so that operations do not fail due to an
-        expired or missing user access token.
+        Client selection rules:
+
+        * ``use_admin=True`` or ``request_context["use_admin"]=True`` →
+          admin client (RLS bypass).  Reserved for trusted background tasks.
+        * Request context has a usable ``access_token`` → user-scoped client.
+          If building the scoped client fails we **raise**
+          :class:`AuthenticationError` rather than silently falling back to
+          the admin client.  A silent fallback would elevate a malformed
+          token into full service-role access.
+        * No access token and no ``use_admin`` flag → anon client.  RLS
+          policies apply.  This path is only safe for truly public reads.
         """
         request_context = get_request_context()
-        has_request_context = bool(request_context.get("request_id"))
 
         if use_admin or request_context.get("use_admin") is True:
             client = self.admin_client
@@ -99,19 +107,21 @@ class BaseRepository(ABC, Generic[ModelType]):
             if isinstance(access_token, str) and access_token:
                 try:
                     client = self._supabase.create_user_scoped_client(access_token)
-                except Exception:
+                except Exception as exc:
                     logger.warning(
                         "Failed to build request-scoped Supabase client; "
-                        "falling back to admin for background task",
-                        extra={"table": self._table_name},
+                        "rejecting request to avoid admin-client privilege "
+                        "elevation",
+                        extra={"table": self._table_name, "error": str(exc)},
                     )
-                    client = self.admin_client
+                    raise AuthenticationError(
+                        message="Authentication token could not be applied",
+                    ) from exc
             else:
-                # No access token available (either inside a request handler
-                # without a token, or in a background task with no context).
-                # Default to the anon client so that RLS policies apply.
-                # Callers that need to bypass RLS must explicitly pass
-                # use_admin=True.
+                # No access token available — neither a request with a token
+                # nor an explicit use_admin=True call.  Default to the anon
+                # client so RLS policies apply.  Callers that need to bypass
+                # RLS must explicitly pass ``use_admin=True``.
                 client = self.client
         return client.table(self._table_name)
 
@@ -128,9 +138,61 @@ class BaseRepository(ABC, Generic[ModelType]):
             logger.info(message, extra={"table": self._table_name, **extra})
 
     def _log_exception(self, operation: str, error: Exception, **extra: Any) -> None:
-        logger.exception(
+        """Log a repository exception, or log-and-re-raise framework exceptions.
+
+        Every ``except Exception as e:`` in this file wraps the exception in a
+        generic :class:`RepositoryError` (HTTP 500).  That is correct for
+        PostgREST errors and network faults, but wrong for our own framework
+        exceptions (:class:`AuthenticationError`, :class:`NotFoundError`,
+        etc.) which already carry a meaningful HTTP status code.  If the
+        error is a :class:`MadnisMediaException`, we log it as a warning
+        (preserving operation context and batch details like
+        ``failed_count``) and then re-raise it so it propagates through the
+        generic handler unchanged and reaches the FastAPI exception
+        middleware with its original status code.
+
+        We use :func:`logger.error` / :func:`logger.warning` with an explicit
+        ``exc_info`` tuple instead of :func:`logger.exception` so that
+        traceback information is preserved even when this helper is called
+        outside an active ``except`` block (for example, from
+        :meth:`AssetRepository.batch_update_status` which gathers exceptions
+        via ``asyncio.gather(return_exceptions=True)``).
+        """
+        # Import here to avoid a circular import with app.core.exceptions
+        # which transitively references repository types.
+        from app.core.exceptions import MadnisMediaException
+
+        if isinstance(error, MadnisMediaException):
+            # Log at WARNING so the repository layer still captures the
+            # operation context and any batch details supplied by the
+            # caller (failed_count, succeeded_count, failed_ids, etc.)
+            # before the exception escapes.  Without this step framework
+            # exceptions would vanish from repository-level logs entirely.
+            # Use explicit exc_info so the traceback is preserved even
+            # when this helper is called outside an active ``except``
+            # block (see the docstring above).
+            logger.warning(
+                "Repository operation interrupted by framework exception",
+                extra={
+                    "table": self._table_name,
+                    "operation": operation,
+                    "error": str(error),
+                    "error_type": type(error).__name__,
+                    **extra,
+                },
+                exc_info=(type(error), error, error.__traceback__),
+            )
+            raise error
+
+        logger.error(
             "Repository operation failed",
-            extra={"table": self._table_name, "operation": operation, "error": str(error), **extra},
+            extra={
+                "table": self._table_name,
+                "operation": operation,
+                "error": str(error),
+                **extra,
+            },
+            exc_info=(type(error), error, error.__traceback__),
         )
 
     def _repository_error(
@@ -469,17 +531,25 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
         user_id: UUID,
         name: str,
         description: str | None = None,
-        metadata: dict[str, Any] | None = None,
+        master_script: dict[str, Any] | None = None,
         user_preferences: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        """Create a project row.
+
+        ``master_script`` is stored directly in the ``projects.master_script``
+        JSONB column.  The parameter was previously named ``metadata`` which
+        was dangerously ambiguous: callers could easily expect a generic
+        metadata bag when in fact the value wholesale-replaces the pipeline's
+        script state.
+        """
         self._log_info("Creating project", user_id=str(user_id), project_name=name)
         payload: dict[str, Any] = {
             "user_id": str(user_id),
             "title": name,
             "status": "draft",
         }
-        if metadata is not None:
-            payload["master_script"] = metadata
+        if master_script is not None:
+            payload["master_script"] = master_script
         if description is not None:
             payload["description"] = description
         if user_preferences is not None:
@@ -492,9 +562,15 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
         name: str | None = None,
         description: str | None = None,
         status_value: str | None = None,
-        metadata: dict[str, Any] | None = None,
+        master_script: dict[str, Any] | None = None,
         user_preferences: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        """Update a project row.
+
+        See :meth:`create_project` for the rationale behind the
+        ``master_script`` parameter name.  Passing a value here replaces the
+        entire ``projects.master_script`` JSONB column.
+        """
         self._log_info("Updating project", project_id=str(project_id))
         payload: dict[str, Any] = {}
         if name is not None:
@@ -503,8 +579,8 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
             payload["status"] = status_value
         if description is not None:
             payload["description"] = description
-        if metadata is not None:
-            payload["master_script"] = metadata
+        if master_script is not None:
+            payload["master_script"] = master_script
         if user_preferences is not None:
             payload["user_preferences"] = user_preferences
 
@@ -545,9 +621,7 @@ class ProjectRepository(BaseRepository[dict[str, Any]]):
 
             # Fetch related collections in parallel to reduce total latency.
             assets_resp, shots_resp, activity_resp, messages_resp = await asyncio.gather(
-                self._execute(
-                    self.admin_client.table("assets").select("*").eq("project_id", pid)
-                ),
+                self._execute(self.admin_client.table("assets").select("*").eq("project_id", pid)),
                 self._execute(
                     self.admin_client.table("shots")
                     .select("*")
@@ -642,25 +716,45 @@ class ChatRepository(BaseRepository[dict[str, Any]]):
             return self.client.table("chat_messages")
 
     async def _select_with_fallback(self, query_factory):
+        # Local import keeps the top of the module free of app.core.exceptions
+        # to avoid a circular dependency at import time.
+        from app.core.exceptions import MadnisMediaException
+
         try:
             return await self._execute(query_factory(self._conversation_table()))
+        except MadnisMediaException:
+            # Framework exceptions (AuthenticationError in particular) must
+            # propagate unchanged — falling back to the legacy table would
+            # route the query through admin_client and silently elevate
+            # privileges, re-introducing the exact P0 that the _table()
+            # refactor removed.  Only PostgREST-level errors should trigger
+            # the legacy-table fallback.
+            raise
         except Exception:
             self._log_debug("Falling back to legacy chat table for select")
             return await self._execute(query_factory(self._legacy_chat_table()))
 
     async def _insert_with_fallback(self, data: dict[str, Any]):
+        from app.core.exceptions import MadnisMediaException
+
         try:
             return await self._execute(self._conversation_table().insert(data))
+        except MadnisMediaException:
+            raise
         except Exception:
             self._log_debug("Falling back to legacy chat table for insert")
             return await self._execute(self._legacy_chat_table().insert(data))
 
     async def _delete_with_fallback(self, project_id: UUID):
+        from app.core.exceptions import MadnisMediaException
+
         try:
             await self._execute(
                 self._conversation_table().delete().eq("project_id", str(project_id))
             )
             return
+        except MadnisMediaException:
+            raise
         except Exception:
             self._log_debug(
                 "Falling back to legacy chat table for delete", project_id=str(project_id)
@@ -812,18 +906,25 @@ class AssetRepository(BaseRepository[dict[str, Any]]):
             ) from e
 
     async def get_project_stats(self, project_id: UUID) -> dict[str, Any]:
-        """Return aggregate asset stats without loading full records."""
+        """Return aggregate asset stats without loading full records.
+
+        The ``assets`` table has no top-level ``status`` column — asset
+        state is stored as the derived ``approved`` boolean plus a nested
+        ``metadata.status`` key (see :meth:`update_asset` and
+        :func:`map_asset_row`).  The previous implementation selected
+        ``status`` which would return an empty column for every row
+        (PostgREST returns the row with just the requested fields, so
+        ``row.get("status")`` was always ``None`` and ``approved`` was
+        always 0).  We now select ``approved`` directly.
+        """
         self._log_debug("Fetching asset stats", project_id=str(project_id))
         try:
             response = await self._execute(
-                self._table()
-                .select("status")
-                .eq("project_id", str(project_id))
+                self._table().select("approved").eq("project_id", str(project_id))
             )
-            total = len(response.data)
-            approved = sum(
-                1 for row in response.data if row.get("status") in {"approved", "complete", "completed"}
-            )
+            rows = response.data or []
+            total = len(rows)
+            approved = sum(1 for row in rows if row.get("approved") is True)
             return {
                 "total_assets": total,
                 "approved_assets": approved,
@@ -981,26 +1082,111 @@ class AssetRepository(BaseRepository[dict[str, Any]]):
         asset_ids: list[UUID],
         status_value: str,
     ) -> list[dict[str, Any]]:
+        """Update status for many assets, raising on any partial failure.
+
+        The ``assets`` table has no top-level ``status`` column — asset
+        status lives inside the ``metadata`` JSONB field, with a derived
+        ``approved`` boolean (see :meth:`update_asset`).  There is no way
+        to atomically update those two fields for many rows in a single
+        PostgREST call without an RPC function, so this method falls back
+        to per-row updates.
+
+        Uses ``asyncio.gather(return_exceptions=True)`` so that **every**
+        task is awaited before we inspect the results.  The old
+        implementation used the default ``return_exceptions=False`` which
+        fails-fast on the first exception while the remaining tasks are
+        still in flight — producing a silent partial-update window that
+        leaves some rows updated and others untouched, with no way for the
+        caller to tell which.
+
+        Returns the list of successfully-updated asset dicts **only if
+        every update succeeded**.  If any update failed this method raises
+        :class:`RepositoryError` with the first error as the cause,
+        including ``succeeded_count`` and ``failed_count`` in the error
+        details so callers can reconcile.
+
+        **IMPORTANT — atomicity caveat.** This method is atomic at the
+        *caller-observable* level (the caller either sees a full success
+        or an error — never a partially-populated return value), but it
+        is **not** atomic at the SQL level: each per-row update commits
+        as a separate PostgREST request.  When this method raises, some
+        asset rows may already have been written.  A truly atomic
+        alternative requires a Supabase RPC function that wraps the
+        logic in a single ``UPDATE`` statement using ``jsonb_set`` on
+        the metadata column; until such an RPC is added, callers of
+        this method that need strict rollback semantics must run their
+        own reconciliation pass after catching
+        :class:`RepositoryError`.  Callers that want partial-success
+        semantics should call :meth:`update_asset` per row directly and
+        handle failures explicitly.
+        """
         self._log_info(
             "Batch updating asset status", asset_count=len(asset_ids), status=status_value
         )
+        if not asset_ids:
+            return []
         sem = asyncio.Semaphore(10)
 
         async def _update_one(asset_id: UUID) -> dict[str, Any]:
             async with sem:
                 return await self.update_asset(asset_id, {"status": status_value})
 
-        try:
-            return list(await asyncio.gather(*[_update_one(aid) for aid in asset_ids]))
-        except Exception as e:
-            self._log_exception(
-                "batch_update_status", e, asset_count=len(asset_ids), status=status_value
+        results = await asyncio.gather(
+            *[_update_one(aid) for aid in asset_ids],
+            return_exceptions=True,
+        )
+
+        successes: list[dict[str, Any]] = []
+        failures: list[tuple[UUID, BaseException]] = []
+        for asset_id, result in zip(asset_ids, results):
+            if isinstance(result, BaseException):
+                failures.append((asset_id, result))
+            else:
+                successes.append(result)
+
+        if failures:
+            failed_ids = [str(aid) for aid, _ in failures]
+            first_error = failures[0][1]
+            error: Exception = (
+                first_error
+                if isinstance(first_error, Exception)
+                else RuntimeError(str(first_error))
+            )
+            # Log directly here instead of calling ``_log_exception`` so
+            # that the batch-scoped details (failed_count, succeeded_count,
+            # failed_ids) are captured in the repository log AND the
+            # caller always receives a batch-level RepositoryError with
+            # those counts.  Routing through ``_log_exception`` would
+            # re-raise framework exceptions like AuthenticationError
+            # before the ``raise self._repository_error(...)`` below
+            # could fire, which would hide the partial-success state from
+            # the caller.  The ``from error`` chain keeps the original
+            # framework exception visible via ``__cause__`` for debugging.
+            logger.error(
+                "Repository batch operation failed",
+                extra={
+                    "table": self._table_name,
+                    "operation": "batch_update_status",
+                    "asset_count": len(asset_ids),
+                    "failed_count": len(failures),
+                    "succeeded_count": len(successes),
+                    "status": status_value,
+                    "failed_ids": failed_ids,
+                    "error": str(error),
+                    "error_type": type(error).__name__,
+                },
+                exc_info=(type(error), error, error.__traceback__),
             )
             raise self._repository_error(
                 "batch_update_status",
                 asset_count=len(asset_ids),
+                failed_count=len(failures),
+                succeeded_count=len(successes),
+                failed_ids=failed_ids,
                 status=status_value,
-            ) from e
+            ) from error
+
+        return successes
 
 
 class ShotRepository(BaseRepository[dict[str, Any]]):
@@ -1029,9 +1215,7 @@ class ShotRepository(BaseRepository[dict[str, Any]]):
         self._log_debug("Fetching shot stats", project_id=str(project_id))
         try:
             response = await self._execute(
-                self._table()
-                .select("status,duration_seconds")
-                .eq("project_id", str(project_id))
+                self._table().select("status,duration_seconds").eq("project_id", str(project_id))
             )
             total = len(response.data)
             completed = sum(
@@ -1396,12 +1580,31 @@ class PipelinePromptRepository(BaseRepository[dict[str, Any]]):
             ) from e
 
     async def delete_by_project(self, project_id: UUID) -> None:
-        """Delete all prompts for a project (used during cleanup)."""
+        """Delete all prompts for a project (used during cleanup).
+
+        This is a best-effort cleanup path — failures are logged and
+        swallowed.  We deliberately do NOT call ``self._log_exception``
+        because that helper re-raises framework exceptions
+        (``AuthenticationError`` etc.) to preserve HTTP status codes on
+        the request path.  For this cleanup method we want strict
+        fire-and-forget semantics, so we log directly with an explicit
+        ``exc_info`` tuple and never re-raise.
+        """
         self._log_info("Deleting pipeline prompts", project_id=str(project_id))
         try:
             await self._execute(self._table().delete().eq("project_id", str(project_id)))
         except Exception as e:
-            self._log_exception("delete_by_project", e, project_id=str(project_id))
+            logger.warning(
+                "Repository cleanup failed (swallowed)",
+                extra={
+                    "table": self._table_name,
+                    "operation": "delete_by_project",
+                    "project_id": str(project_id),
+                    "error": str(e),
+                    "error_type": type(e).__name__,
+                },
+                exc_info=(type(e), e, e.__traceback__),
+            )
             # Don't raise - this is cleanup
 
 

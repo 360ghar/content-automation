@@ -47,7 +47,7 @@ Project creation contract changes need extra care:
 
 - Keep helper scripts repo-local under `madnis-media/scripts/`. Do not add parent-relative `../scripts/...` references.
 - `AGENTS.md`, `madnis-media/README.md`, and `madnis-media/package.json` are expected to stay in sync with the harness surface. Validate with `npm run harness:drift`.
-- The active migration chain is `001_core_schema.sql` through `008_enum_and_constraint_fixes.sql`. `supabase/manual/reset_database.sql` is an out-of-band reset script, not a chain migration.
+- The active migration chain is `001_core_schema.sql` through `009_review_fixes.sql`. `supabase/manual/reset_database.sql` is an out-of-band reset script, not a chain migration.
 - Backend contract protection is anchored by `test_api_contracts.py`, `test_prd_gap_contracts.py`, `test_pipeline_orchestrator.py`, `test_pipeline_optimization_contracts.py`, `test_pipeline_e2e.py`, and `test_migration_contracts.py`.
 - Frontend boundary-state protection is anchored by `pipelineRealtimeState.test.ts`, `pipelineDashboardState.test.ts`, `project-workspace/state.test.ts`, `projectDetailsService.test.ts`, `api.test.ts`, `authService.test.ts`, `websocketService.test.ts`, and `projectSetupFormState.test.ts`.
 
@@ -80,7 +80,8 @@ madnis-media/
         ├── 005_security_policies.sql  # RLS policies and grants
         ├── 006_storage_setup.sql      # Storage bucket setup
         ├── 007_schema_hardening.sql   # FK constraints, RLS policies, UNIQUE constraints
-        └── 008_enum_and_constraint_fixes.sql  # Enum fixes, invoice/progress CHECK constraints
+        ├── 008_enum_and_constraint_fixes.sql  # Enum fixes, invoice/progress CHECK constraints
+        └── 009_review_fixes.sql       # Compound shots FK, append-only RLS, JSONB/email CHECK, pg_trgm
 ```
 
 ## Build Commands
@@ -152,6 +153,7 @@ supabase migration list
 6. `006_storage_setup.sql` - Storage bucket and policies
 7. `007_schema_hardening.sql` - FK constraints, RLS policies, UNIQUE constraints
 8. `008_enum_and_constraint_fixes.sql` - Enum fixes, invoice/progress CHECK constraints
+9. `009_review_fixes.sql` - Compound shots→locations FK, append-only RLS scoping, pipeline_status/email CHECK constraints, pg_trgm index
 
 ### Frontend (TypeScript/React)
 ```bash

@@ -259,7 +259,7 @@ async def create_project(
         user_id=current_user_id,
         name=request.name,
         description=request.description,
-        metadata=request.metadata.model_dump() if request.metadata else None,
+        master_script=request.metadata.model_dump() if request.metadata else None,
         user_preferences=user_preferences,
     )
     logger.info("Project created", extra={"project_id": str(project["id"])})
@@ -309,7 +309,7 @@ async def update_project(
         name=request.name,
         description=request.description,
         status_value=request.status.value if request.status else None,
-        metadata=request.metadata.model_dump() if request.metadata else None,
+        master_script=request.metadata.model_dump() if request.metadata else None,
         user_preferences=user_preferences,
     )
     logger.info("Project updated", extra={"project_id": str(project_id)})
@@ -393,7 +393,7 @@ async def duplicate_project(
         user_id=current_user_id,
         name=f"{source_project['name']} (Copy)",
         description=source_project.get("description"),
-        metadata=source_project.get("master_script"),
+        master_script=source_project.get("master_script"),
         user_preferences=source_project.get("user_preferences"),
     )
 

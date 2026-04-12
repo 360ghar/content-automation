@@ -160,7 +160,7 @@ class FakeProjectRepository:
         user_id: UUID,
         name: str,
         description: str | None = None,
-        metadata: dict | None = None,
+        master_script: dict | None = None,
         user_preferences: dict | None = None,
     ) -> dict:
         now = datetime.now(UTC)
@@ -173,7 +173,7 @@ class FakeProjectRepository:
             "description": description,
             "title": name,
             "status": "draft",
-            "master_script": metadata or {},
+            "master_script": master_script or {},
             "pipeline_status": {},
             "user_preferences": user_preferences or {},
             "created_at": now,
@@ -240,7 +240,7 @@ class FakeProjectRepository:
         name: str | None = None,
         description: str | None = None,
         status_value: str | None = None,
-        metadata: dict | None = None,
+        master_script: dict | None = None,
         user_preferences: dict | None = None,
     ) -> dict:
         row = self.rows[str(project_id)]
@@ -251,8 +251,8 @@ class FakeProjectRepository:
             row["description"] = description
         if status_value is not None:
             row["status"] = status_value
-        if metadata is not None:
-            row["master_script"] = metadata
+        if master_script is not None:
+            row["master_script"] = master_script
         if user_preferences is not None:
             row["user_preferences"] = user_preferences
         row["updated_at"] = datetime.now(UTC)
@@ -402,6 +402,7 @@ class FakeExportRepository:
         row = self.rows[str(export_id)]
         row.update(data)
         from datetime import UTC, datetime
+
         row["updated_at"] = datetime.now(UTC)
         return row
 

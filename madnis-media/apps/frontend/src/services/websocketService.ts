@@ -59,8 +59,28 @@ class WebSocketService {
   private maxTrackedEventIds = 200
 
   constructor() {
-    const wsUrl = import.meta.env?.VITE_WS_URL || 'ws://localhost:3000/ws'
-    this.url = wsUrl
+    // Prefer explicit VITE_WS_URL.  Otherwise derive from VITE_API_URL so
+    // that dev configs which only set the API URL still get a working WS URL.
+    // Fall back to the backend's canonical dev port (8000), NOT the
+    // frontend's own dev port (3000) which has no /ws endpoint.
+    //
+    // Either way we normalize the final URL to end in ``/ws``.  Some
+    // deployed .env files historically set VITE_WS_URL=ws://host:port
+    // without a path, which points at the WebSocket server root instead of
+    // the backend's /ws route.  Appending /ws when missing preserves
+    // configurations that already include a path.
+    const withWsPath = (raw: string): string => {
+      const trimmed = raw.replace(/\/+$/, '')
+      return /\/ws$/i.test(trimmed) ? trimmed : `${trimmed}/ws`
+    }
+    const explicit = import.meta.env?.VITE_WS_URL?.trim()
+    if (explicit) {
+      this.url = withWsPath(explicit)
+    } else {
+      const apiUrl = import.meta.env?.VITE_API_URL || 'http://localhost:8000'
+      const wsBase = apiUrl.replace(/^http/, 'ws')
+      this.url = withWsPath(wsBase)
+    }
   }
 
   private getAuthToken(): string | null {

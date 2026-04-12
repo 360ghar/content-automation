@@ -1,10 +1,11 @@
-import { BrowserRouter, Routes, Route, Navigate, Outlet } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, Navigate, Outlet, useNavigate } from 'react-router-dom'
 import { Suspense, lazy, useEffect } from 'react'
 
 import { useResolvedAuthState } from '@/auth/useResolvedAuthState'
 import { Layout } from '@/components/layout/Layout'
 import { LoadingScreen } from '@/components/LoadingScreen'
 import { ProtectedRoute } from '@/components/layout/ProtectedRoute'
+import { setNavigationCallback } from '@/services/api'
 
 const DashboardPage = lazy(() =>
   import('@/pages/DashboardPage').then((m) => ({ default: m.DashboardPage }))
@@ -102,6 +103,25 @@ function GuestOnlyRoute() {
   )
 }
 
+/**
+ * Registers the router's navigate function with the shared API client so
+ * the 401-handler can SPA-navigate instead of doing a hard page reload.
+ * This component must be rendered inside <BrowserRouter> so `useNavigate`
+ * is available.
+ */
+function NavigationCallbackRegistrar() {
+  const navigate = useNavigate()
+  useEffect(() => {
+    setNavigationCallback((target: string) => {
+      navigate(target, { replace: true })
+    })
+    return () => {
+      setNavigationCallback(null)
+    }
+  }, [navigate])
+  return null
+}
+
 export function AppRouter() {
   useEffect(() => {
     const handler = (event: PromiseRejectionEvent) => {
@@ -115,6 +135,7 @@ export function AppRouter() {
 
   return (
     <BrowserRouter>
+      <NavigationCallbackRegistrar />
       <Suspense fallback={<LoadingScreen />}>
         <Routes>
           <Route path="/" element={<HomeRoute />} />
